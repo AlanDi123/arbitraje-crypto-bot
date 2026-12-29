@@ -24,6 +24,5 @@ def sin_esperas(monkeypatch):
 @pytest.fixture
 def cfg(tmp_path):
     c = Config.cargar("no-existe.env", entorno={})
-    c.datos, c.log_archivo = tmp_path, tmp_path / "bot.log"
-    c.latencia, c.api_key, c.api_secret = 0.0, "clave-de-prueba", "secreto-de-prueba"
+    c.datos, c.log_archivo, c.modo = tmp_path, tmp_path / "bot.log", "real"
     return c

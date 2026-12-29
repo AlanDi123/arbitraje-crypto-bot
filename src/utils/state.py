@@ -1,4 +1,4 @@
-"""Estado persistente: lo que el bot tiene y lo que hizo, a prueba de cortes."""
+"""Estado persistente: cuánto tiene el bot, dónde, y qué estaba haciendo."""
 
 from __future__ import annotations
 
@@ -9,23 +9,36 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-CAMPOS_CICLO = ["fecha", "numero", "operacion", "monto_usdt", "ganancia_usdt", "ganancia_pct", "capital_usdt", "detalle"]
+CAMPOS_CICLO = ["numero", "inicio", "fin", "minutos", "vendido_usdt", "precio_venta", "precio_compra",
+                "comisiones_usdt", "ganancia_usdt", "ganancia_pct", "capital_usdt"]  # fmt: skip
+VERSION = 2  # la 1 era la estrategia con ETH: su estado no sirve acá
 
 
 @dataclass
 class Estado:
     modo: str
+    version: int = VERSION
+    # lo que administra el bot, separado del resto de sus cuentas
+    saldos: dict[str, dict[str, float]] = field(default_factory=dict)
+    orden: dict | None = None  # orden propia vigente
+    envio: dict | None = None  # retiro que todavía no se acreditó
+    ciclo: dict | None = None
     capital_inicial: float = 0.0
-    saldos: dict[str, float] = field(default_factory=dict)
     ciclos: int = 0
     ganadores: int = 0
-    ganancia_ciclos: float = 0.0
+    intentos: int = 0  # viajes que volvieron sin vender
+    ganancia: float = 0.0
     volumen: float = 0.0
+    cierres: list[float] = field(default_factory=list)  # hora de los últimos envíos de pesos
     dia: str = ""
     capital_dia: float = 0.0
     detenido: str = ""  # motivo de una parada definitiva; se limpia con --reanudar
-    ordenes: dict[str, dict] = field(default_factory=dict)  # órdenes reales abiertas
+    banco: dict = field(default_factory=dict)  # sólo en modo simulado
     inicio: str = ""
+
+
+class EstadoIlegible(RuntimeError):
+    """El archivo existe pero no sirve. Nunca se descarta en silencio: podría haber dinero en camino."""
 
 
 class Almacen:
@@ -39,10 +52,13 @@ class Almacen:
             return None
         try:
             datos = json.loads(self.ruta.read_text(encoding="utf-8"))
-            return Estado(**{k: v for k, v in datos.items() if k in Estado.__dataclass_fields__})
-        except (ValueError, TypeError) as e:
-            # nunca se descarta en silencio: podría haber inventario real
-            raise RuntimeError(f"El archivo {self.ruta} está dañado ({e}). Revíselo antes de continuar.") from e
+            version = datos.get("version", 1)
+            e = Estado(**{k: v for k, v in datos.items() if k in Estado.__dataclass_fields__})
+        except (ValueError, TypeError, AttributeError) as e:
+            raise EstadoIlegible(f"El archivo {self.ruta} está dañado ({e}). Revíselo antes de continuar.") from e
+        if version != VERSION:
+            raise EstadoIlegible(f"{self.ruta} es de la estrategia anterior. Use --reiniciar: lo archiva y empieza de cero.")
+        return e
 
     def guardar(self, e: Estado) -> None:
         """Escritura atómica: un corte de luz no deja el archivo a medias."""

@@ -1,7 +1,7 @@
 """Comparador de USDT/ARS entre plataformas argentinas (CriptoYa). Sólo informa.
 
-No opera entre plataformas: con poco capital, cada vuelta paga un retiro de USDT y
-exige girar pesos por banco, que no se puede automatizar por API.
+El bot opera entre Binance y Ripio Trade, las que permiten mover USDT y pesos por API.
+Esto sirve para mirar el resto: las P2P y las billeteras sin API no se automatizan.
 """
 
 from __future__ import annotations

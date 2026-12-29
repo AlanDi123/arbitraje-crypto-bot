@@ -1,98 +1,193 @@
-"""Cuentas puras: precios, tamaños, reparto y cobertura."""
+"""La cuenta de cada ciclo, el modo simulado y el backtest."""
 
 import random
+from dataclasses import replace
 
+import numpy as np
 import pytest
 
-from src.arbitrage.model import COMPRA, VENTA, Libro, Llenado, Punta, Reglas, Saldos, redondear
-from src.arbitrage.pricing import (
-    USDT_ARS,
-    Cotizacion,
-    asignar_capital,
-    limitar_a_saldo,
-    objetivos,
-    ordenes_de_cobertura,
-    precio_cotizacion,
-    precio_limite,
-    tamano,
-)
+from src.api.plaza import EN_CURSO, HECHO, Plaza, Rechazo
+from src.api.simulado import simular_cuentas
+from src.arbitrage.backtester import ESCENARIOS, REGLAS, simular
+from src.arbitrage.historical import Datos, armar
+from src.arbitrage.model import COMPRA, VENTA, Libro, Operacion, Reglas, Tarifa, redondear
+from src.arbitrage.pricing import Costos, ganancia, precio_medio, precio_minimo, precio_pasivo, usdt_final
 
-REGLAS = {
-    USDT_ARS: Reglas(USDT_ARS, "USDT", "ARS", 0.1, 1, 1, 5000),
-    "ETH/ARS": Reglas("ETH/ARS", "ETH", "ARS", 1, 0.00001, 0.00001, 5000),
-    "ETH/USDT": Reglas("ETH/USDT", "ETH", "USDT", 0.01, 0.0001, 0.0001, 5),
-}
-COMPRA_ETH, VENTA_ETH = Cotizacion.desde("ETH_COMPRA"), Cotizacion.desde("eth_venta")
+GRATIS = Costos(Tarifa(), 0.0, Tarifa(), 0.0)
+REALES = Costos(Tarifa(fijo=0.01), 0.0025, Tarifa(), 0.001)
 
 
-@pytest.mark.parametrize(
-    "valor, paso, arriba, esperado",
-    [(0.3, 0.1, False, 0.3), (0.1 + 0.2, 0.1, False, 0.3), (1.29, 0.1, False, 1.2), (1.21, 0.1, True, 1.3), (0.00001234, 0.00001, False, 0.00001), (5, 0, False, 5)],
-)
-def test_redondear(valor, paso, arriba, esperado):
-    assert redondear(valor, paso, arriba) == esperado
+# -- la cuenta -------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("c", [COMPRA_ETH, VENTA_ETH])
-def test_en_el_precio_limite_se_gana_justo_el_margen(c):
-    """Rehace el ciclo completo, comisión por comisión, y mide lo que queda."""
-    azar = random.Random(7)
-    for _ in range(300):
-        x_medio, u_medio, margen = azar.uniform(500, 9000), azar.uniform(800, 3000), azar.uniform(0.001, 0.05)
-        x, u = Punta(x_medio * 0.9995, x_medio * 1.0005), Punta(u_medio * 0.999, u_medio * 1.001)
-        p, f = precio_limite(c, x, u, REGLAS, margen), 0.999
-        if c.lado == COMPRA:
-            ars = 1_000_000 / p * f * x.bid * f * u.bid * f  # ARS → ETH → USDT → ARS
-            ganancia = ars / 1_000_000 - 1
-        else:
-            eth = p * f / u.ask * f / x.ask * f  # 1 ETH → ARS → USDT → ETH
-            ganancia = eth - 1
-        assert margen - 1e-9 <= ganancia <= margen + 5e-6
+def test_ciclo_hecho_a_mano():
+    # 100 − 0,01 de envío = 99,99 USDT × 1720 = 171.982,80 pesos − 0,25 % = 171.552,843
+    # ÷ 1700 = 100,9134… USDT − 0,1 % = 100,8125…
+    assert usdt_final(100, 1720, 1700, REALES) == pytest.approx(100.81253, abs=1e-5)
+    assert ganancia(100, 1720, 1700, REALES) == pytest.approx(0.0081253, abs=1e-7)
+    assert ganancia(100, 1700, 1700, GRATIS) == pytest.approx(0)
+    assert ganancia(0, 1720, 1700, REALES) == -1
 
 
-def test_precio_mejora_la_punta_sin_pasar_el_limite():
-    libro = Libro(bids=((100, 1),), asks=((200, 1),))
-    assert precio_cotizacion(COMPRA_ETH, 150, libro, 1) == 101
-    assert precio_cotizacion(COMPRA_ETH, 90, libro, 1) == 90
-    assert precio_cotizacion(COMPRA_ETH, 210, libro, 1) == 210  # hay una venta que ya conviene: se toma
-    assert precio_cotizacion(COMPRA_ETH, 150, Libro(), 1) == 150
-    assert precio_cotizacion(VENTA_ETH, 150, libro, 1) == 199
-    assert precio_cotizacion(VENTA_ETH, 250, libro, 1) == 250
-    assert precio_cotizacion(VENTA_ETH, 90, libro, 1) == 90
+def test_precio_minimo_deja_justo_el_margen_pedido():
+    azar = random.Random(1)
+    for _ in range(500):
+        c = Costos(Tarifa(fijo=azar.uniform(0, 1)), azar.uniform(0, 0.01), Tarifa(azar.uniform(0, 100), azar.uniform(0, 0.02)), azar.uniform(0, 0.005))
+        monto, compra, margen = azar.uniform(6, 5000), azar.uniform(900, 3000), azar.uniform(0, 0.02)
+        assert ganancia(monto, precio_minimo(monto, compra, c, margen), compra, c) == pytest.approx(margen, abs=1e-9)
+    assert precio_minimo(0.005, 1700, REALES, 0) == float("inf"), "el envío se come todo"
 
 
-def test_reparto_sirve_para_cualquier_capital():
-    cs, pesos = [COMPRA_ETH, VENTA_ETH], {"ETH_COMPRA": 3, "ETH_VENTA": 1}
-    assert asignar_capital(5, cs, pesos, 7, 250) == {}
-    assert asignar_capital(10, cs, pesos, 7, 250) == {"ETH_COMPRA": pytest.approx(9.8)}
-    assert asignar_capital(100, cs, pesos, 7, 250) == {"ETH_COMPRA": pytest.approx(73.5), "ETH_VENTA": pytest.approx(24.5)}
-    assert asignar_capital(1e6, cs, pesos, 7, 250) == {"ETH_COMPRA": 250, "ETH_VENTA": 250}
+def test_redondeo_sin_ruido():
+    assert redondear(0.30000000000000004, 0.1) == 0.3
+    assert redondear(1719.95, 0.1) == 1719.9 and redondear(1719.91, 0.1, arriba=True) == 1720.0
 
 
-def test_tamano_nunca_supera_lo_que_hay():
-    u = Punta(1700, 1701)
-    assert tamano(COMPRA_ETH, 100, 3e6, u, Saldos(ARS=60_000), REGLAS["ETH/ARS"]) == 0.02
-    assert tamano(COMPRA_ETH, 100, 3e6, u, Saldos(ARS=4_000), REGLAS["ETH/ARS"]) == 0  # bajo el mínimo
-    assert tamano(VENTA_ETH, 100, 3e6, u, Saldos(ETH=0.01), REGLAS["ETH/ARS"]) == 0.01
+def test_precio_medio_recorre_el_libro():
+    niveles = ((1700.0, 10.0), (1701.0, 30.0))
+    assert precio_medio(niveles, 20) == pytest.approx(1700.5)
+    assert precio_medio(niveles, 41) == float("inf")
 
 
-def test_cobertura_vuelve_al_objetivo_y_despues_no_hace_nada():
-    puntas = {USDT_ARS: Punta(1700, 1700.5), "ETH/USDT": Punta(2000, 2000.1)}
-    meta = objetivos({"ETH_COMPRA": 98}, [COMPRA_ETH])
-    saldos = Saldos(USDT=100)
-    for paso in ("inventario inicial", "después de comprar ETH"):
-        for o in ordenes_de_cobertura(saldos, meta, puntas, REGLAS, 0.003):
-            o = limitar_a_saldo(o, saldos, REGLAS[o.par])
-            r = REGLAS[o.par]
-            costo = o.cantidad * o.precio
-            saldos.aplicar(Llenado(o.par, r.base, r.cotizada, o.lado, o.cantidad, costo, {r.cotizada if o.lado == VENTA else r.base: 0.0}))
-        assert ordenes_de_cobertura(saldos, meta, puntas, REGLAS, 0.003) == [], paso
-        assert all(v >= 0 for v in saldos.values())
-        saldos.sumar("ARS", -60_000)
-        saldos.sumar("ETH", 0.02)
+def test_precio_pasivo():
+    libro = Libro(((1700.0, 5.0),), ((1719.0, 0.5), (1720.0, 100.0)))
+    assert precio_pasivo(1705, libro, 100, 0.1) == 1719.9, "ignora la orden diminuta y mejora a la siguiente"
+    assert precio_pasivo(1725.03, libro, 100, 0.1) == 1725.1, "nunca por debajo del piso"
+    assert precio_pasivo(1705, Libro(((1719.95, 5.0),), ((1720.0, 100.0),)), 100, 0.1) > 1719.95, "no toma la punta"
+    assert precio_pasivo(1705, Libro(), 100, 0.1) == 1705
 
 
-@pytest.mark.parametrize("texto", ["", "ETH", "ETH_HOLD", "ARS_COMPRA", "USDT_VENTA"])
-def test_cotizacion_invalida(texto):
-    with pytest.raises(ValueError):
-        Cotizacion.desde(texto)
+# -- cuentas simuladas --------------------------------------------------------------
+
+
+class Mercado(Plaza):
+    def __init__(self, nombre, libro):
+        self.nombre, self.lib, self.ops = nombre, libro, []
+        self.reglas = Reglas(**REGLAS[nombre], comision_maker=0.0025, comision_taker=0.005)
+
+    async def libro(self):
+        return self.lib
+
+    async def operaciones(self, desde):
+        return [o for o in self.ops if o.ts >= desde]
+
+
+@pytest.fixture
+def cuentas(cfg):
+    libro = Libro(((1690.0, 10.0), (1689.0, 100.0)), ((1700.0, 100.0),))
+    mercados = [Mercado("binance", libro), Mercado("ripio", libro)]
+    banco = {"cuentas": {"binance": {"USDT": 100.0}, "ripio": {"USDT": 50.0}}}
+    casa, alla = simular_cuentas(cfg, mercados, banco)
+    casa.reglas, alla.reglas = (m.reglas for m in mercados)
+    casa.reloj = 1000.0
+    casa.ahora = alla.ahora = lambda: casa.reloj
+    return casa, alla, mercados[1]
+
+
+@pytest.mark.asyncio
+async def test_simulado_solo_vende_si_alguien_paga_mas(cuentas):
+    casa, alla, mercado = cuentas
+    await alla.ordenar("a", VENTA, 20, 1699.0, pasiva=True)
+    casa.reloj = 1100.0
+    mercado.ops = [
+        Operacion("1", 999.0, 1705.0, 100, True),  # antes de poner la orden
+        Operacion("2", 1001.0, 1699.0, 100, True),  # al mismo precio: había otros antes
+        Operacion("3", 1002.0, 1705.0, 100, False),  # alguien vendía, no compraba
+        Operacion("4", 1003.0, 1699.1, 10, True),
+    ]
+    r = await alla.orden("a")
+    assert r.abierta and r.cantidad == pytest.approx(3.0), "sólo el 30 % de la compra que sí sirve"
+    assert (await alla.orden("a")).cantidad == pytest.approx(3.0), "no cuenta dos veces la misma operación"
+    assert await alla.saldo("ARS") == pytest.approx(3 * 1699 * 0.9975) and await alla.saldo("USDT") == pytest.approx(47)
+    mercado.ops.append(Operacion("5", 1050.0, 1800.0, 1000, True))
+    r = await alla.orden("a")
+    assert not r.abierta and r.costo == pytest.approx(20 * 1699.0)
+    assert await alla.orden("otra") is None
+
+
+@pytest.mark.asyncio
+async def test_simulado_inmediata_paga_la_profundidad(cuentas):
+    _, alla, _ = cuentas
+    await alla.ordenar("a", VENTA, 20, 1689.0, pasiva=False)
+    r = await alla.orden("a")
+    assert not r.abierta and r.costo == pytest.approx(10 * 1690 + 10 * 1689) and r.comision_ars == pytest.approx(r.costo * 0.005)
+    await alla.ordenar("b", COMPRA, 5, 1650.0, pasiva=False)
+    assert (await alla.orden("b")).cantidad == 0
+    for args in ((VENTA, 500, 1700.0, True), (VENTA, 0.5, 1700.0, True), (VENTA, 5, 1690.0, True)):
+        with pytest.raises(Rechazo):
+            await alla.ordenar("c", *args)
+
+
+@pytest.mark.asyncio
+async def test_simulado_los_envios_tardan_y_pagan(cuentas):
+    casa, alla, _ = cuentas
+    await casa.retirar("v", "USDT", 60, await alla.destino("USDT"))
+    assert await casa.saldo("USDT") == 40 and await alla.saldo("USDT") == 50
+    assert await casa.retiro("v", "USDT", 60, 0) == EN_CURSO
+    casa.reloj += 6 * 60
+    assert await casa.retiro("v", "USDT", 60, 0) == HECHO
+    assert await alla.saldo("USDT") == pytest.approx(50 + 59.99) == await alla.saldo("USDT"), "se acredita una sola vez"
+    for monto in (4, 1000):
+        with pytest.raises(Rechazo):
+            await casa.retirar("x", "USDT", monto, "ripio")
+    casa.olvidar_lo_terminado()
+    assert not casa.viajes
+
+
+# -- backtest --------------------------------------------------------------------------
+
+
+def inventado(premio_en_horas=(), dias=4, base=1700.0, premio=0.01):
+    """Ripio vale lo mismo que Binance, salvo en las horas indicadas."""
+    ini = 1_798_000_000 // 86400 * 86400
+    ops = []
+    for m in range(dias * 1440):
+        t = ini + m * 60
+        precio = base * (1 + (premio if m // 60 in premio_en_horas else 0))
+        ops += [(t + 10, round(precio, 1), 200.0, True), (t + 40, round(precio * 0.995, 1), 200.0, False)]
+    return armar(ops, [(ini + m * 60, base + 0.5, base - 0.5) for m in range(dias * 1440)], ini, ini + dias * 86400)
+
+
+def test_backtest_sin_diferencias_no_opera(cfg):
+    r = simular(inventado(), cfg, 100, ESCENARIOS[1])
+    assert not r.ciclos and r.ganancia == 0 and r.dias == 4
+
+
+def test_backtest_aprovecha_la_diferencia_y_respeta_el_cupo(cfg):
+    datos = inventado(range(10, 20))
+    r = simular(datos, cfg, 100, ESCENARIOS[1])
+    assert len(r.ciclos) == cfg.ciclos_por_dia
+    assert all(0.2 < c["ganancia_pct"] < 0.7 for c in r.ciclos), "1 % de diferencia menos 0,35 % de comisiones"
+    assert r.ganancia == pytest.approx(sum(c["ganancia_usdt"] for c in r.ciclos), abs=0.01)
+    assert len(simular(datos, replace(cfg, ciclos_por_dia=99, ciclos_por_mes=99), 100, ESCENARIOS[1]).ciclos) > 8
+
+
+def test_backtest_si_binance_sube_en_el_viaje_se_pierde(cfg):
+    """El riesgo real de esta estrategia aparece en el resultado."""
+    d = inventado(range(10, 20))
+    primero = simular(d, cfg, 100, ESCENARIOS[1]).ciclos[0]
+    minuto = (np.datetime64(primero["fin"][:19]).astype("datetime64[s]").astype(int) - d.inicio) // 60
+    d.alto[minuto - 4 :] *= 1.02
+    r = simular(d, cfg, 100, ESCENARIOS[1])
+    assert r.ciclos[0]["ganancia_usdt"] < -1
+
+
+def test_backtest_capital_minimo(cfg):
+    d = inventado(range(10, 20))
+    assert simular(d, cfg, 5, ESCENARIOS[1]).sin_capital
+    assert simular(d, cfg, 6, ESCENARIOS[1]).ganancia > 0
+
+
+def test_historial_ida_y_vuelta(tmp_path):
+    d = inventado(range(3), dias=2)
+    d.guardar(tmp_path / "d.npz")
+    e = Datos.leer(tmp_path / "d.npz")
+    for campo in ("t", "precio", "cantidad", "compra", "alto", "bajo"):
+        np.testing.assert_allclose(getattr(e, campo), getattr(d, campo), atol=1e-6)
+    r = e.recortar(e.inicio + 86400)
+    assert r.dias == 1 and r.t.min() >= r.inicio and len(r.alto) == 1440
+
+
+def test_minutos_sin_operaciones_conservan_el_precio():
+    d = armar([], [(60, 11.0, 9.0), (240, 21.0, 19.0)], 0, 360)
+    assert d.alto.tolist() == [11, 11, 11, 11, 21, 21]

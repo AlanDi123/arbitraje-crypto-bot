@@ -1,172 +1,201 @@
 """El programa entero, desde la línea de comandos."""
 
+import asyncio
 import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
-from binance_falso import BinanceFalso
+from falsos import CVU, DIR_BINANCE, DIR_RIPIO, Mundo, RipioPublico
 from rich.console import Console
 
 import main as programa
-from src.arbitrage.backtester import ESCENARIOS, Datos, simular
-from src.arbitrage.pricing import Cotizacion
+from src.api.binance import MercadoBinance
 from src.utils.config import Config
 from src.utils.state import Almacen
 
 RAIZ = Path(__file__).resolve().parents[1]
+CLAVES = {"BINANCE_API_KEY": "k", "BINANCE_API_SECRET": "s", "BINANCE_CVU": "2850590940090418135201", "RIPIO_API_KEY": "k", "RIPIO_SECRET_KEY": "s"}
 
 
 @pytest.fixture
-def entorno(monkeypatch, tmp_path):
-    """Config aislada en una carpeta temporal y Binance falso."""
-    falso = BinanceFalso()
+def mundo(monkeypatch, tmp_path):
+    """Configuración en una carpeta temporal y exchanges de mentira, con los envíos inmediatos."""
+    m = Mundo()
+    m.ajustes = {"NOTICIAS": "no", "MINUTOS_ENVIO_USDT": "0", "MINUTOS_ENVIO_PESOS": "0", "INITIAL_CAPITAL_USDT": "100"}
     original = Config.cargar.__func__
-    ajustes = {"NOTICIAS": "no", "INTERVALO_SEGUNDOS": "0.5", "LATENCIA_SIMULADA_SEGUNDOS": "0", "INITIAL_CAPITAL_USDT": "100"}
 
     def cargar(cls, archivo, entorno=None):
-        c = original(cls, "no-existe.env", entorno=ajustes)
-        c.datos, c.log_archivo = tmp_path, tmp_path / "logs" / "bot.log"
+        c = original(cls, "no-existe.env", entorno=m.ajustes)
+        c.datos, c.log_archivo, c.intervalo = tmp_path, tmp_path / "logs" / "bot.log", 0.01
         return c
 
     monkeypatch.setattr(Config, "cargar", classmethod(cargar))
-    monkeypatch.setattr("src.api.market.crear_binance", lambda *a: falso)
+    monkeypatch.setattr(programa, "cuentas_reales", lambda cfg: [m.casa, m.ripio])
+    monkeypatch.setattr(programa, "mercados_publicos", lambda cfg: [MercadoBinance(m.binance, cfg.comision), RipioPublico(m.ripio, cfg.ripio_maker, cfg.ripio_taker)])
     monkeypatch.setattr(programa, "consola", Console(width=200, record=True, file=open(os.devnull, "w")))
-    falso.ajustes = ajustes
-    return falso
+    return m
 
 
-def al_llegar_a(falso, vuelta, accion):
-    """Ejecuta `accion` cuando el bot consulta precios por enésima vez."""
+def en_cada_vuelta(mundo, accion):
+    """`accion(n)` corre cada vez que el bot mira el libro de Binance."""
     veces = []
 
-    def mirar(metodo, ruta, p):
-        if ruta == "ticker/bookTicker":
+    def mirar(exchange, metodo, ruta):
+        if ruta == "depth":
+            mundo.t = time.time()
             veces.append(1)
-            if len(veces) == vuelta:
-                accion()
+            accion(len(veces))
 
-    falso.fallas.append(mirar)
+    mundo.fallas[:] = [mirar]
 
 
 def parar():
     os.kill(os.getpid(), signal.SIGTERM)
 
 
-def test_simulado_de_punta_a_punta(entorno, tmp_path):
-    al_llegar_a(entorno, 3, lambda: entorno.publicar("ETHARS", 2_900_000, 0.02))
-    al_llegar_a(entorno, 5, parar)
-    assert programa.main(["--sin-panel"]) == 0
+def premio(mundo, precio=1720.0):
+    mundo.ripio.libro_ajeno = {"bids": [[precio - 15, 1000.0]], "asks": [[precio, 1000.0]]}
+    for _ in range(3):
+        mundo.ripio.publicar(precio, 50)
+
+
+def calma(mundo):
+    premio(mundo, 1700.0)
+
+
+def texto():
+    return programa.consola.export_text()
+
+
+def test_simulado_de_punta_a_punta(mundo, tmp_path):
+    def accion(n):
+        if n == 2:
+            premio(mundo)
+        elif n > 2 and Almacen(tmp_path, "simulado").leer().ciclos:
+            parar()
+        elif n > 6:
+            mundo.ripio.publicar(1725.0, 1000)
+            if n > 8:
+                calma(mundo)
+        assert n < 200, "el ciclo no terminó"
+
+    en_cada_vuelta(mundo, accion)
+    assert programa.main(["--sin-panel"]) == 0, texto()
     e = Almacen(tmp_path, "simulado").leer()
-    assert e.ciclos == 1 and e.ganancia_ciclos > 0
-    assert not entorno.ordenes, "simulando no se manda ninguna orden"
+    assert e.ciclos == 1 and e.ganancia > 0.5
+    assert not mundo.ripio.ordenes and not mundo.binance.ordenes and not mundo.envios, "simulando no se manda nada"
     assert programa.main(["--resumen"]) == 0
-    assert "1 ciclos, 1 con ganancia" in programa.consola.export_text()
+    assert "1 ciclos, 1 con ganancia" in texto()
+    assert programa.main(["--reiniciar"]) == 0
+    assert Almacen(tmp_path, "simulado").leer() is None and list(tmp_path.glob("estado_simulado_*.json"))
 
 
-async def _nada():
-    pass
-
-
-def test_real_arranca_despues_de_una_ejecucion_con_el_bot_apagado(entorno, tmp_path, monkeypatch):
-    entorno.ajustes |= {"BINANCE_API_KEY": "k", "BINANCE_API_SECRET": "s"}
-    entorno.cuenta.clear()
-    entorno.cuenta["USDT"] = 100.0
+def test_real_se_apaga_a_mitad_y_liquidar_trae_todo(mundo, tmp_path, monkeypatch):
+    mundo.ajustes |= CLAVES
     monkeypatch.setenv("CONFIRMAR_REAL", "SI")
-    with monkeypatch.context() as corte:
-        corte.setattr("src.arbitrage.engine.Motor.cerrar", lambda self, liquidar=False: _nada())
-        al_llegar_a(entorno, 4, parar)
-        assert programa.main(["--real", "--sin-panel"]) == 0
-    assert len(entorno._abiertas("ETHARS")) == 1
-    entorno.otro_vende("ETHARS", 0.02, 3_000_000)
-    al_llegar_a(entorno, 4, parar)
-    assert programa.main(["--real", "--sin-panel"]) == 0, programa.consola.export_text()
+
+    def accion(n):
+        mundo.entregar()
+        if n == 2:
+            premio(mundo)
+        if mundo.ripio.abiertas():
+            parar()
+        assert n < 200, "nunca puso la venta"
+
+    en_cada_vuelta(mundo, accion)
+    assert programa.main(["--real", "--sin-panel"]) == 0, texto()
     e = Almacen(tmp_path, "real").leer()
-    assert not entorno._abiertas("ETHARS"), "al cerrar no quedan órdenes"
-    for moneda, monto in entorno.cuenta.items():
-        assert e.saldos.get(moneda, 0) == pytest.approx(monto, abs=1e-7)
-    assert programa.main(["--real", "--liquidar", "--sin-panel"]) == 0
-    assert entorno.cuenta["USDT"] > 95
+    assert e.ciclo and not mundo.ripio.abiertas(), "al apagarse no deja ventas puestas"
+    assert e.saldos["ripio"]["USDT"] == pytest.approx(mundo.ripio.cuenta["USDT"])
+    assert programa.main(["--real", "--reiniciar"]) == 1, "no deja olvidar dinero que está en Ripio"
+    en_cada_vuelta(mundo, lambda n: mundo.entregar())
+    assert programa.main(["--real", "--liquidar", "--sin-panel"]) == 0, texto()
+    assert mundo.binance.cuenta["USDT"] == pytest.approx(99.97)
+    assert "Todo está en Binance" in texto()
 
 
-def test_real_exige_claves_y_confirmacion(entorno, monkeypatch):
+def test_real_exige_claves_confirmacion_permisos_y_fondos(mundo, monkeypatch):
     monkeypatch.delenv("CONFIRMAR_REAL", raising=False)
     assert programa.main(["--real"]) == 2
-    entorno.ajustes |= {"BINANCE_API_KEY": "k", "BINANCE_API_SECRET": "s"}
+    assert "BINANCE_CVU" in texto()
+    mundo.ajustes |= CLAVES
     monkeypatch.setattr("sys.stdin", open(os.devnull))
     assert programa.main(["--real"]) == 2
-    assert not entorno.pedidos
+    assert not mundo.binance.pedidos
+    monkeypatch.setenv("CONFIRMAR_REAL", "SI")
+    assert programa.main(["--real", "--capital", "500", "--sin-panel"]) == 2
+    assert "hay 100.00 libres" in texto()
+    mundo.binance.permisos["ipRestrict"] = False
+    assert programa.main(["--real", "--sin-panel"]) == 2
+    assert "limítela a su IP" in texto()
+    assert not mundo.envios
 
 
-def test_capital_insuficiente_y_error_de_conexion(entorno):
+def test_capital_insuficiente_y_error_de_conexion(mundo):
     assert programa.main(["--sin-panel", "--capital", "3"]) == 2
-    assert "mínimo técnico" in programa.consola.export_text(clear=False)
-    entorno.fallas.append(lambda *_: "antes")
-    assert programa.main(["--sin-panel", "--config", "x"]) == 3
+    assert "mínimo técnico" in texto()
+    mundo.fallas.append(lambda *_: "antes")
+    assert programa.main(["--sin-panel"]) == 3
 
 
-def test_verificar_avisa_si_la_clave_permite_retiros(entorno):
-    entorno.ajustes |= {"BINANCE_API_KEY": "k", "BINANCE_API_SECRET": "s"}
-    entorno.permisos["enableWithdrawals"] = True
+def test_verificar(mundo):
     assert programa.main(["--verificar"]) == 0
-    texto = programa.consola.export_text()
-    assert "RETIROS" in texto and texto.count("aceptaría una orden") == 3
-    assert not entorno.ordenes
-    entorno.rechazo = {"code": -2010, "msg": "This symbol is not permitted for this account."}
+    assert "Sin claves" in texto()
+    mundo.ajustes |= CLAVES
+    assert programa.main(["--verificar"]) == 0
+    t = texto()
+    assert DIR_BINANCE in t and DIR_RIPIO in t and "0.250%" in t and "quedan 5 retiros por hasta 9,000,000 pesos" in t
+    assert not mundo.envios and not mundo.ripio.ordenes
+    mundo.binance.permisos["enableWithdrawals"] = False
+    mundo.ripio.secreto = "otro"
     assert programa.main(["--verificar"]) == 1
-    assert "not permitted" in programa.consola.export_text()
+    t = texto()
+    assert "no permite retirar" in t and "Not authorized" in t
 
 
-def test_panel_se_dibuja(entorno, cfg):
-    import asyncio
-
-    from src.api.market import Mercado
-    from src.api.paper import BrokerSimulado
-    from src.arbitrage.engine import Motor
-    from src.tui.dashboard import panel
+def test_reanudar_despues_de_una_parada(mundo, tmp_path):
     from src.utils.state import Estado
 
+    a = Almacen(tmp_path, "simulado")
+    a.guardar(Estado("simulado", saldos={"binance": {"USDT": 80.0}}, capital_inicial=100.0, detenido="Pérdida total"))
+    assert programa.main(["--reanudar"]) == 0
+    assert not a.leer().detenido and a.leer().capital_inicial == 0
+    a.ruta.write_text('{"modo": "simulado"}')
+    assert programa.main(["--reanudar"]) == 3
+    assert programa.main(["--reiniciar"]) == 0 and a.leer() is None
+
+
+def test_panel_se_dibuja(mundo, cfg):
+    from src.tui.dashboard import panel
+
     async def armar():
-        mercado = Mercado(entorno, cfg.cotizaciones, cfg.comision)
-        await mercado.iniciar()
-        m = Motor(cfg, mercado, BrokerSimulado(mercado, 0), Almacen(cfg.datos, "simulado"), Estado("simulado", saldos={"USDT": 100.0}))
-        await m.iniciar()
-        await m.paso()
-        entorno.publicar("ETHARS", 2_900_000, 0.02)
-        await m.paso()
-        await entorno.close()
-        return m
+        cfg.modo, cfg.minutos_usdt, cfg.minutos_pesos = "simulado", 0, 0
+        motor = await programa.preparar(cfg, programa.mercados_publicos(cfg), lambda t: None)
+        await motor.iniciar()
+        premio(mundo)
+        for n in range(12):
+            mundo.t = time.time()
+            if n > 4:
+                mundo.ripio.publicar(1725.0, 1000)
+            await motor.paso()
+        await motor.casa.cerrar()
+        return motor
 
-    c = Console(width=110, record=True, file=open(os.devnull, "w"))
+    c = Console(width=120, record=True, file=open(os.devnull, "w"))
     c.print(panel(asyncio.run(armar())))
-    texto = c.export_text()
-    assert "SIMULADO" in texto and "ETH_COMPRA" in texto and "1 (1 con ganancia)" in texto
+    t = c.export_text()
+    assert "SIMULADO" in t and "En camino" in t and "con ganancia" in t and "Últimos ciclos" in t
 
 
-# -- backtest -----------------------------------------------------------------------
-
-
-def correr(capital, escenario=1, **k):
-    return simular(Datos.leer(), capital, ESCENARIOS[escenario], [Cotizacion.desde("ETH_COMPRA")], {"ETH_COMPRA": 1.0}, **k)
-
-
-def test_backtest_cuadra_y_respeta_el_orden_de_los_escenarios():
-    pesimista, central, optimista = (correr(100, i) for i in range(3))
-    assert pesimista.capital_final < central.capital_final < optimista.capital_final
-    assert central.capital_final == pytest.approx(100 + central.por_ciclos + central.inventario)
-    assert central.inventario < 0, "la devaluación se descuenta"
-    assert correr(100).capital_final == central.capital_final, "es repetible"
-
-
-def test_backtest_puede_perder():
-    assert correr(100, 0, margen=0.002, comision=0.004).neto < 0
-
-
-def test_backtest_capital_minimo_y_tope():
-    assert correr(5).sin_capital and not correr(5).ciclos
-    assert correr(5000).en_uso == 250
+def test_backtest_desde_la_linea_de_comandos(mundo, tmp_path):
+    assert programa.main(["--backtest", "--capital", "100"]) == 0
+    t = texto()
+    assert "Pesimista" in t and "no garantizan" in t
+    assert (tmp_path / "logs" / "backtest_100.csv").read_text().startswith("numero,")
 
 
 # -- lanzador -------------------------------------------------------------------------
@@ -175,7 +204,6 @@ def test_backtest_capital_minimo_y_tope():
 @pytest.mark.skipif(sys.platform == "win32", reason="run_bot.sh es para Linux y macOS")
 def test_lanzador_reinicia_si_falla_y_se_detiene(tmp_path):
     import shutil
-    import time
 
     shutil.copy(RAIZ / "run_bot.sh", tmp_path / "run_bot.sh")
     # un bot de mentira: falla dos veces, después corre hasta que le pidan parar

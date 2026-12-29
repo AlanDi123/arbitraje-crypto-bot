@@ -1,11 +1,12 @@
-"""Piezas básicas: reglas de mercado, precios, órdenes y libro contable del bot."""
+"""Piezas básicas: reglas de mercado, libros, órdenes y retiros."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 COMPRA, VENTA = "buy", "sell"
+PAR = "USDT/ARS"
 
 
 def redondear(valor: float, paso: float, arriba: bool = False) -> float:
@@ -19,100 +20,63 @@ def redondear(valor: float, paso: float, arriba: bool = False) -> float:
 
 @dataclass(frozen=True)
 class Reglas:
-    """Límites y comisiones de un par, leídos del exchange."""
+    """Límites y comisiones de USDT/ARS en un exchange."""
 
-    par: str
-    base: str
-    cotizada: str
     paso_precio: float
     paso_cantidad: float
     minimo_cantidad: float
-    minimo_nocional: float  # en la moneda cotizada
-    comision_maker: float = 0.001
-    comision_taker: float = 0.001
+    minimo_nocional: float  # en pesos
+    comision_maker: float
+    comision_taker: float
 
     def operable(self, cantidad: float, precio: float) -> bool:
         return cantidad > 0 and cantidad >= self.minimo_cantidad and cantidad * precio >= self.minimo_nocional
 
 
-@dataclass(frozen=True)
-class Punta:
-    """Mejor precio de compra y de venta de un par."""
-
-    bid: float
-    ask: float
-
-    @property
-    def medio(self) -> float:
-        return (self.bid + self.ask) / 2
-
-    def valida(self) -> bool:
-        return 0 < self.bid <= self.ask
+Niveles = tuple[tuple[float, float], ...]
 
 
 @dataclass(frozen=True)
 class Libro:
     """Libro de órdenes: niveles (precio, cantidad), el mejor primero."""
 
-    bids: tuple[tuple[float, float], ...] = ()
-    asks: tuple[tuple[float, float], ...] = ()
+    bids: Niveles = ()
+    asks: Niveles = ()
 
 
 @dataclass(frozen=True)
-class Orden:
-    par: str
-    lado: str
+class Operacion:
+    """Una operación pública de otros participantes."""
+
+    id: str
+    ts: float
+    precio: float
     cantidad: float
-    precio: float  # límite
+    compra: bool  # quien tomó la punta estaba comprando
 
 
-@dataclass
-class Llenado:
-    """Ejecución (total o parcial) de una orden."""
+@dataclass(frozen=True)
+class Ejecucion:
+    """Lo que se sabe de una orden propia: acumulado desde que se envió."""
 
-    par: str
-    base: str
-    cotizada: str
-    lado: str
-    cantidad: float
-    costo: float  # cantidad × precio, en la moneda cotizada
-    comisiones: dict[str, float] = field(default_factory=dict)
-    ts: float = 0.0
-    id: str = ""
-
-    @property
-    def precio(self) -> float:
-        return self.costo / self.cantidad if self.cantidad else 0.0
+    abierta: bool
+    cantidad: float = 0.0  # USDT ejecutados
+    costo: float = 0.0  # pesos = cantidad × precio
+    comision_usdt: float = 0.0  # descontada del USDT recibido
+    comision_ars: float = 0.0  # descontada de los pesos recibidos
+    comision_aparte: float = 0.0  # pagada con otra moneda (BNB), valuada en USDT
 
 
-class Saldos(dict):
-    """Libro contable del bot, separado del resto de la cuenta del usuario.
+@dataclass(frozen=True)
+class Tarifa:
+    """Lo que cuesta sacar una moneda de un exchange."""
 
-    BNB puede quedar negativo: representa las comisiones pagadas con el BNB del
-    usuario, y así se descuentan de la ganancia.
-    """
+    fijo: float = 0.0
+    proporcion: float = 0.0
+    minimo: float = 0.0
+    maximo: float = float("inf")
+    paso: float = 0.01
 
-    def de(self, moneda: str) -> float:
-        return self.get(moneda, 0.0)
-
-    def sumar(self, moneda: str, monto: float) -> None:
-        self[moneda] = self.de(moneda) + monto
-
-    def aplicar(self, f: Llenado) -> None:
-        signo = 1 if f.lado == COMPRA else -1
-        self.sumar(f.base, signo * f.cantidad)
-        self.sumar(f.cotizada, -signo * f.costo)
-        for moneda, monto in f.comisiones.items():
-            self.sumar(moneda, -monto)
-
-    def valor(self, precios_usdt: dict[str, float]) -> float:
-        """Valor total en USDT."""
-        total = 0.0
-        for moneda, monto in self.items():
-            if moneda == "USDT":
-                total += monto
-            elif monto:
-                if moneda not in precios_usdt:
-                    raise KeyError(f"Falta el precio de {moneda} para valuar el saldo")
-                total += monto * precios_usdt[moneda]
-        return total
+    def neto(self, monto: float) -> float:
+        """Lo que llega si se descuentan `monto`."""
+        return max(0.0, monto * (1 - self.proporcion) - self.fijo)

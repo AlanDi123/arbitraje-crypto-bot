@@ -1,9 +1,9 @@
-"""Bot de arbitraje en pesos argentinos dentro de Binance.
+"""Bot de arbitraje de USDT entre Binance y Ripio.
 
     python main.py                     simulado: precios reales, dinero ficticio
     python main.py --backtest          ganancia por capital con datos históricos
     python main.py --backtest --capital 100 --ciclos    detalle de cada ciclo
-    python main.py --verificar         revisa claves, permisos y comisiones
+    python main.py --verificar         revisa claves, permisos, comisiones y límites
     python main.py --real              opera con dinero de verdad
 
 Códigos de salida: 0 normal, 1 --verificar encontró problemas, 2 no puede arrancar
@@ -20,29 +20,30 @@ import signal
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
+from itertools import product
 
-import ccxt
 from rich.console import Console
 from rich.table import Table
 
-from src.utils.config import Config, ErrorDeConfiguracion
+from src.utils.config import REDES, Config, ErrorDeConfiguracion
 from src.utils.logger import obtener
 
 consola = Console()
+CAPITALES = [5, 10, 15, 25, 50, 100, 250, 500, 1000]
 
 
 def leer_argumentos(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Bot de arbitraje en pesos argentinos dentro de Binance")
+    p = argparse.ArgumentParser(description="Bot de arbitraje de USDT entre Binance y Ripio")
     modo = p.add_mutually_exclusive_group()
     modo.add_argument("--simulado", "--simulation", "--test", action="store_true", help="precios reales, dinero ficticio (por defecto)")
     modo.add_argument("--real", action="store_true", help="opera con dinero de verdad")
     accion = p.add_mutually_exclusive_group()
     accion.add_argument("--backtest", action="store_true", help="simula con datos históricos reales")
-    accion.add_argument("--verificar", action="store_true", help="revisa claves, permisos, comisiones y capital mínimo")
+    accion.add_argument("--verificar", action="store_true", help="revisa claves, permisos, comisiones, límites y capital mínimo")
     accion.add_argument("--resumen", action="store_true", help="muestra lo ganado hasta ahora")
     accion.add_argument("--comparar", action="store_true", help="compara USDT/ARS entre plataformas argentinas")
-    accion.add_argument("--liquidar", action="store_true", help="retira las órdenes y pasa todo a USDT")
-    accion.add_argument("--reanudar", action="store_true", help="vuelve a habilitar el bot después de una parada por pérdida")
+    accion.add_argument("--liquidar", action="store_true", help="cancela las ventas, trae todo a Binance y termina")
+    accion.add_argument("--reanudar", action="store_true", help="vuelve a habilitar el bot después de una parada definitiva")
     accion.add_argument("--reiniciar", action="store_true", help="archiva el estado y empieza de cero")
     accion.add_argument("--actualizar-datos", type=int, metavar="DIAS", help="descarga datos históricos nuevos para el backtest")
     p.add_argument("--capital", type=float, help="capital en USDT (reemplaza a INITIAL_CAPITAL_USDT)")
@@ -56,29 +57,29 @@ def leer_argumentos(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def hacer_backtest(cfg: Config, capital: float | None, ver_ciclos: bool) -> None:
-    from src.arbitrage.backtester import ESCENARIOS, Datos, simular
+    from src.arbitrage.backtester import ESCENARIOS, simular
+    from src.arbitrage.historical import Datos
     from src.tui.dashboard import tabla_capitales, tabla_ciclos
+    from src.utils.state import CAMPOS_CICLO
 
     datos = Datos.leer()
-    capitales = [capital] if capital else [5, 7, 10, 15, 25, 50, 100, 150, 250, 500, 1000, 5000]
-    ajustes = {
-        "cotizaciones": cfg.cotizaciones, "pesos": cfg.pesos, "margen": cfg.margen, "comision": cfg.comision,
-        "tope": cfg.tope_cotizacion, "perdida_diaria": cfg.perdida_diaria, "perdida_total": cfg.perdida_total,
-    }  # fmt: skip
-    casos = [(c, e) for c in capitales for e in ESCENARIOS]
+    casos = list(product([capital] if capital else CAPITALES, ESCENARIOS))
     with ProcessPoolExecutor(min(len(casos), os.cpu_count() or 1)) as procesos:
-        corridas = list(procesos.map(partial(simular, datos, **ajustes), *zip(*casos), chunksize=3))
-    resultados = {c: {} for c in capitales}
+        corridas = list(procesos.map(partial(simular, datos, cfg), *zip(*casos)))
+    resultados: dict[float, dict] = {}
     for (c, e), r in zip(casos, corridas):
-        resultados[c][e.nombre] = r
-    consola.print(f"Datos: {datos.dias[0]} a {datos.dias[-1]}. Margen mínimo {cfg.margen:.2%}, comisión {cfg.comision:.3%} por paso.")
-    tabla_capitales(resultados, len(datos.dias), consola)
+        resultados.setdefault(c, {})[e.nombre] = r
+    consola.print(
+        f"Margen mínimo {cfg.margen:.2%}. Comisiones: Ripio {cfg.ripio_maker:.2%}, Binance {cfg.comision:.2%}, retiro de USDT {cfg.retiro_usdt:g}, "
+        f"retiro de pesos {cfg.retiro_pesos:.2%}. Hasta {cfg.ciclos_por_dia} retiros de pesos por día y {cfg.ciclos_por_mes} por mes."
+    )
+    tabla_capitales(resultados, consola)
     if capital:
-        for e in ESCENARIOS:
-            r = resultados[capital][e.nombre]
+        for nombre, r in resultados[capital].items():
+            ganados = sum(c["ganancia_usdt"] > 0 for c in r.ciclos)
             consola.print(
-                f"{e.nombre}: {r.capital_inicial:.2f} → {r.capital_final:.2f} USDT en {r.dias} días "
-                f"(ciclos {r.por_ciclos:+.2f}, pesos {r.inventario:+.2f}, peor caída {r.peor_caida:.1%}, aciertos {r.aciertos:.0%}, pausas de un día {r.pausas})"
+                f"{nombre}: {r.capital:.2f} → {r.final:.2f} USDT en {r.dias:.0f} días "
+                f"({len(r.ciclos)} ciclos, {ganados} con ganancia, {r.intentos} viajes sin venta)"
             )
             if r.detenido:
                 consola.print(f"  [red]Se detuvo antes del final: {r.detenido}[/red]")
@@ -86,10 +87,9 @@ def hacer_backtest(cfg: Config, capital: float | None, ver_ciclos: bool) -> None
         ruta = cfg.datos / "logs" / f"backtest_{capital:g}.csv"
         ruta.parent.mkdir(parents=True, exist_ok=True)
         with open(ruta, "w", newline="", encoding="utf-8") as f:
-            w = csv.writer(f)
-            w.writerow(["numero", "fecha_utc", "operacion", "monto_usdt", "ganancia_usdt", "capital_usdt"])
-            for n, c in enumerate(central.ciclos, 1):
-                w.writerow([n, c.fecha, c.operacion, round(c.monto, 4), round(c.ganancia, 6), round(c.capital, 4)])
+            w = csv.DictWriter(f, CAMPOS_CICLO)
+            w.writeheader()
+            w.writerows(central.ciclos)
         if ver_ciclos:
             tabla_ciclos(central, consola)
         consola.print(f"Detalle del escenario central: {ruta}")
@@ -104,84 +104,156 @@ def mostrar_resumen(cfg: Config) -> int:
     if not e:
         consola.print(f"Todavía no hay operaciones en modo {cfg.modo}.")
         return 0
-    consola.print(f"Modo {e.modo} desde {e.inicio}: {e.ciclos} ciclos, {e.ganadores} con ganancia.")
-    consola.print(f"Ganado en ciclos: {e.ganancia_ciclos:+.4f} USDT sobre {e.volumen:.2f} USDT operados.")
-    consola.print(f"Saldos: { {m: round(v, 8) for m, v in e.saldos.items() if abs(v) > 1e-9} }")
+    consola.print(f"Modo {e.modo} desde {e.inicio}: {e.ciclos} ciclos, {e.ganadores} con ganancia, {e.intentos} viajes sin venta.")
+    consola.print(f"Ganado: {e.ganancia:+.4f} USDT sobre {e.volumen:.2f} USDT vendidos.")
+    mostrar_saldos(e)
+    if e.ciclo:
+        consola.print("Hay un ciclo a medias: encienda el bot para terminarlo.")
     if e.detenido:
         consola.print(f"[red]Detenido: {e.detenido}[/red] Use --reanudar para volver a operar.")
     for f in almacen.leer_ciclos()[-20:]:
-        consola.print(f"  {f['fecha']}  #{f['numero']}  {f['operacion']}  {float(f['ganancia_usdt']):+.4f} USDT  capital {f['capital_usdt']}")
+        consola.print(
+            f"  #{f['numero']}  {f['fin'][:16]}  vendió {f['vendido_usdt']} a {f['precio_venta']}, recompró a {f['precio_compra']}  "
+            f"{float(f['ganancia_usdt']):+.4f} USDT  capital {f['capital_usdt']}"
+        )
     return 0
+
+
+def mostrar_saldos(e) -> None:
+    for lugar, saldo in e.saldos.items():
+        if any(v > 0.005 for v in saldo.values()):
+            consola.print(f"  {lugar.title()}: " + ", ".join(f"{v:,.2f} {m}" for m, v in saldo.items() if v > 0.005))
 
 
 async def comparar(cfg: Config) -> int:
     from src.api.comparador import consultar, rutas
 
-    monto, costo = cfg.capital, 1.0
+    monto, costo = cfg.capital, 0.02
     precios = await consultar(monto)
     if not precios:
         consola.print("CriptoYa no devolvió precios recientes.")
         return 1
-    t = Table(title=f"USDT/ARS con {monto:g} USDT, comisiones incluidas")
-    for c in ("Comprar en", "Vender en", "Diferencia", f"Menos {costo:g} USDT de retiro"):
-        t.add_column(c, justify="left" if "en" in c.split()[-1] else "right")
+    t = Table(title=f"USDT/ARS con {monto:g} USDT, comisiones de compra y venta incluidas")
+    for c in ("Comprar en", "Vender en", "Diferencia", f"Menos {costo:g} USDT de envíos"):
+        t.add_column(c, justify="left" if c.endswith(" en") else "right")
     for r in rutas(precios, monto, costo)[:15]:
         t.add_row(r.comprar_en, r.vender_en, f"{r.bruto:+.2%}", f"{r.neto:+.2%}")
     consola.print(t)
-    consola.print("Sólo informativo. Los precios P2P y las diferencias enormes casi nunca se pueden ejecutar.")
+    consola.print("Sólo informativo. Las plataformas P2P no se pueden automatizar y las diferencias enormes casi nunca se pueden ejecutar.")
     return 0
 
 
-# -- órdenes que se conectan a Binance --------------------------------------------
+def cambiar_estado(cfg: Config, reanudar: bool) -> int:
+    from src.utils.state import Almacen, EstadoIlegible
+
+    almacen = Almacen(cfg.datos, cfg.modo)
+    try:
+        e = almacen.leer()
+    except EstadoIlegible as error:
+        if reanudar:
+            raise
+        consola.print(f"[yellow]{error}[/yellow]")
+        if cfg.modo == "real":
+            consola.print("[yellow]Mire en Binance y en Ripio que no haya quedado dinero en camino ni órdenes abiertas.[/yellow]")
+        almacen.archivar()
+        consola.print("Archivado en data/. El próximo arranque empieza de cero.")
+        return 0
+    if not e:
+        consola.print(f"No hay estado guardado en modo {cfg.modo}.")
+        return 0
+    if reanudar:
+        # la pérdida ya asumida deja de contar: el límite se mide desde ahora
+        e.detenido, e.capital_inicial, e.dia = "", 0.0, ""
+        almacen.guardar(e)
+        consola.print("Rehabilitado. El límite de pérdida se mide desde el capital actual.")
+        return 0
+    if cfg.modo == "real" and (e.ciclo or e.envio or e.orden):
+        consola.print("Hay un ciclo a medias. Ejecute antes: python main.py --real --liquidar")
+        mostrar_saldos(e)
+        return 1
+    almacen.archivar()
+    consola.print("Listo: el próximo arranque empieza de cero. Lo anterior quedó archivado en data/.")
+    return 0
+
+
+# -- órdenes que se conectan a los exchanges -----------------------------------------
+
+
+def cuentas_reales(cfg: Config) -> list:
+    from src.api.binance import Binance, crear_binance
+    from src.api.ripio import Ripio
+
+    return [
+        Binance(crear_binance(cfg.api_key, cfg.api_secret), cfg.comision, cfg.red, cfg.cvu),
+        Ripio(cfg.ripio_key, cfg.ripio_secret, REDES[cfg.red], cfg.ripio_maker, cfg.ripio_taker),
+    ]
+
+
+def mercados_publicos(cfg: Config) -> list:
+    from src.api.binance import MercadoBinance, crear_binance
+    from src.api.ripio import MercadoRipio
+
+    return [MercadoBinance(crear_binance(), cfg.comision), MercadoRipio(cfg.ripio_maker, cfg.ripio_taker)]
 
 
 async def verificar(cfg: Config) -> int:
-    from src.api.market import Mercado, crear_binance
+    from src.api.plaza import Rechazo, SinConexion
 
-    con_clave = bool(cfg.api_key and cfg.api_secret)
-    mercado = Mercado(crear_binance(cfg.api_key, cfg.api_secret), cfg.cotizaciones, cfg.comision)
+    con_claves = cfg.modo == "real" or any((cfg.api_key, cfg.api_secret, cfg.ripio_key, cfg.ripio_secret))
+    if con_claves:
+        cfg.exigir_credenciales()
+    plazas = cuentas_reales(cfg) if con_claves else mercados_publicos(cfg)
+    problemas = 0
+
+    async def revisar(texto: str, tarea, formato=lambda x: ""):
+        nonlocal problemas
+        try:
+            r = await tarea
+            consola.print(f"[green]✔[/green] {texto}{formato(r)}")
+            return r
+        except (Rechazo, SinConexion, RuntimeError, KeyError, ValueError) as e:
+            problemas += 1
+            consola.print(f"[red]✘[/red] {texto}: {type(e).__name__} {str(e)[:220]}")
+            return None
+
     try:
-        await mercado.iniciar()
-        consola.print("[green]✔[/green] Conexión con Binance y pares habilitados")
-        problemas = 0
-        if con_clave:
-            problemas = await revisar_clave(mercado)
-            await mercado.leer_comisiones()
-        else:
+        for p in plazas:
+            consola.print(f"[bold]{p.nombre.title()}[/bold]")
+            await revisar("Conexión y par USDT/ARS", p.iniciar())
+            await revisar("Precios", p.libro(), lambda lib: f": pagan {lib.bids[0][0]:,.1f}, cobran {lib.asks[0][0]:,.1f}")
+            if hasattr(p, "reglas"):
+                consola.print(f"  Comisión: {p.reglas.comision_maker:.3%} con orden en espera, {p.reglas.comision_taker:.3%} inmediata")
+            if con_claves:
+                for moneda in ("USDT", "ARS"):
+                    await revisar(f"Saldo de {moneda}", p.saldo(moneda), lambda s: f": {s:,.2f}")
+        if not con_claves:
             consola.print("[yellow]•[/yellow] Sin claves en .env: alcanza para simular, no para operar en real")
-        for par, r in mercado.reglas.items():
-            consola.print(f"  {par}: comisión maker {r.comision_maker:.4%}, taker {r.comision_taker:.4%}, orden mínima {r.minimo_nocional:g} {r.cotizada}")
-        puntas = await mercado.puntas()
-        for par, p in puntas.items():
-            consola.print(f"  {par}: compra {p.bid:,.8g} / venta {p.ask:,.8g}")
-        if con_clave:
-            for par in mercado.pares:
-                try:
-                    await mercado.probar_orden(par, puntas[par].bid)
-                    consola.print(f"[green]✔[/green] Binance aceptaría una orden en {par} (validada sin ejecutarla)")
-                except ccxt.ExchangeError as e:
-                    consola.print(f"[red]✘[/red] Binance rechazaría una orden en {par}: {str(e)[:160]}")
-                    problemas += 1
+            return 1 if problemas else 0
+        casa, alla = plazas
+        problemas += await revisar_permisos(casa)
+        costo = lambda t: f": {t.fijo:g} + {t.proporcion:.2%}, mínimo {t.minimo:g}"  # noqa: E731
+        await revisar(f"Retiro de USDT de Binance por {cfg.red}", casa.tarifa("USDT"), costo)
+        await revisar(f"Retiro de USDT de Ripio por {REDES[cfg.red]}", alla.tarifa("USDT"), costo)
+        await revisar("Retiro de pesos de Ripio", alla.tarifa("ARS"), costo)
+        await revisar("Límite de retiro de pesos", alla.cupo(), lambda c: f": quedan {c.envios:g} retiros por hasta {c.pesos:,.0f} pesos")
+        consola.print("Direcciones que deben estar autorizadas para retirar:")
+        await revisar("  En Binance, su dirección de Ripio", alla.destino("USDT"), lambda d: f": {d}")
+        await revisar("  En Ripio, su dirección de Binance", casa.destino("USDT"), lambda d: f": {d}")
+        consola.print(f"  En Ripio, su CVU de Binance: {cfg.cvu}")
         return 1 if problemas else 0
     finally:
-        await mercado.cerrar()
+        await asyncio.gather(*(p.cerrar() for p in plazas))
 
 
-async def revisar_clave(mercado) -> int:
-    """Permisos de la clave. Devuelve la cantidad de problemas que impiden operar."""
-    d = await mercado.x.sapiGetAccountApiRestrictions()
-    si = lambda k: str(d.get(k)).lower() == "true"  # noqa: E731
-    problemas = 0
-    if not si("enableSpotAndMarginTrading"):
-        consola.print("[red]✘[/red] La clave no permite operar Spot: actívelo en Binance → Gestión de API")
-        problemas += 1
-    else:
-        consola.print("[green]✔[/green] La clave permite operar Spot")
-    if si("enableWithdrawals"):
-        consola.print("[red]![/red] La clave permite RETIROS y el bot no los necesita: desactívelos, si se filtra pueden vaciar la cuenta")
-    if not si("ipRestrict"):
-        consola.print("[yellow]![/yellow] La clave no está limitada a su IP: conviene limitarla")
-    return problemas
+async def revisar_permisos(binance) -> int:
+    """Permisos de la clave de Binance. Devuelve la cantidad de problemas que impiden operar."""
+    p = await binance.permisos()
+    faltan = [n for n, ok in (("operar Spot", p["spot"]), ("retirar", p["retiros"])) if not ok]
+    for f in faltan:
+        consola.print(f"[red]✘[/red] La clave de Binance no permite {f}: actívelo en Binance → Gestión de API")
+    if not p["ip"]:
+        consola.print("[red]✘[/red] La clave de Binance puede retirar desde cualquier lugar: limítela a su IP antes de usarla")
+    return len(faltan) + (not p["ip"])
 
 
 def confirmar_real(cfg: Config) -> bool:
@@ -190,51 +262,47 @@ def confirmar_real(cfg: Config) -> bool:
     if not sys.stdin.isatty():
         consola.print("Para usar --real sin teclado defina CONFIRMAR_REAL=SI.")
         return False
-    consola.print(f"[bold red]Va a operar con DINERO REAL[/bold red]: hasta {cfg.capital:g} USDT de su cuenta de Binance.")
+    consola.print(
+        f"[bold red]Va a operar con DINERO REAL[/bold red]: hasta {cfg.capital:g} USDT de su cuenta de Binance, "
+        "que el bot va a enviar a su cuenta de Ripio y traer de vuelta."
+    )
     return input("Escriba OPERAR para continuar: ").strip() == "OPERAR"
 
 
-async def preparar(cfg: Config, avisar):
-    """Arma mercado, broker y motor según el modo."""
-    from src.api.live import BrokerReal
-    from src.api.market import Mercado, crear_binance
-    from src.api.paper import BrokerSimulado
+async def preparar(cfg: Config, plazas: list, avisar):
+    """Conecta las cuentas y arma el motor con el estado guardado."""
+    from src.api.simulado import simular_cuentas
     from src.arbitrage.engine import Motor
     from src.utils.state import Almacen, Estado
 
-    real = cfg.modo == "real"
     almacen = Almacen(cfg.datos, cfg.modo)
     estado = almacen.leer()
-    mercado = Mercado(crear_binance(*((cfg.api_key, cfg.api_secret) if real else ("", ""))), cfg.cotizaciones, cfg.comision)
-    try:
-        await mercado.iniciar()
-        nuevo = estado is None
-        estado = estado or Estado(cfg.modo, saldos={"USDT": cfg.capital})
-        if real:
-            await mercado.leer_comisiones()
-            if await revisar_clave(mercado):
-                raise ErrorDeConfiguracion("La clave de Binance no tiene los permisos necesarios")
-        elif not nuevo and abs(estado.capital_inicial - cfg.capital) > max(0.01, cfg.capital * 0.01):
-            consola.print(f"[yellow]Sigo la simulación guardada, que empezó con {estado.capital_inicial:.2f} USDT. Use --reiniciar para cambiar el capital.[/yellow]")
-        broker = BrokerReal(mercado, estado.ordenes) if real else BrokerSimulado(mercado, cfg.latencia)
-        return mercado, Motor(cfg, mercado, broker, almacen, estado, avisar)
-    except BaseException:
-        await mercado.cerrar()
-        raise
+    if estado and cfg.modo == "simulado" and abs(estado.capital_inicial - cfg.capital) > max(0.01, cfg.capital * 0.01):
+        consola.print(f"[yellow]Sigo la simulación guardada, que empezó con {estado.capital_inicial:.2f} USDT. Use --reiniciar para cambiar el capital.[/yellow]")
+    if not estado:
+        estado = Estado(cfg.modo, saldos={"binance": {"USDT": cfg.capital}})
+        if cfg.modo == "simulado":
+            estado.banco = {"cuentas": {"binance": {"USDT": cfg.capital}}}
+    if cfg.modo == "simulado":
+        plazas = simular_cuentas(cfg, plazas, estado.banco)
+    await asyncio.gather(*(p.iniciar() for p in plazas))
+    if cfg.modo == "real":
+        if await revisar_permisos(plazas[0]):
+            raise ErrorDeConfiguracion("La clave de Binance no está bien configurada")
+        await exigir_fondos(plazas[0], estado)
+    return Motor(cfg, *plazas, almacen, estado, avisar)
 
 
-async def exigir_fondos(mercado, estado) -> None:
-    """La cuenta tiene que tener al menos lo que el bot cree que administra.
-
-    Se llama después de recuperar las órdenes: lo ejecutado con el bot apagado ya está contado.
-    """
-    cuenta = (await mercado.x.fetch_balance())["free"]
-    for moneda, monto in estado.saldos.items():
-        if moneda != "BNB" and monto > 1e-9 and float(cuenta.get(moneda) or 0) < monto * 0.999:
-            raise ErrorDeConfiguracion(
-                f"El bot administra {monto:.8g} {moneda} pero en la cuenta hay {float(cuenta.get(moneda) or 0):.8g} libres. "
-                "Deposite la diferencia, cancele sus otras órdenes, baje INITIAL_CAPITAL_USDT o use --reiniciar."
-            )
+async def exigir_fondos(binance, estado) -> None:
+    """La cuenta tiene que tener al menos los USDT que el bot cree que administra."""
+    if estado.orden or estado.envio:
+        return  # hay algo por resolver: el motor pregunta primero qué pasó
+    debe, hay = estado.saldos["binance"].get("USDT", 0.0), await binance.saldo("USDT")
+    if hay < debe * 0.999:
+        raise ErrorDeConfiguracion(
+            f"El bot administra {debe:.2f} USDT en Binance pero hay {hay:.2f} libres en Spot. "
+            "Deposite la diferencia, baje INITIAL_CAPITAL_USDT o use --reiniciar."
+        )
 
 
 async def operar(cfg: Config, con_panel: bool, liquidar: bool) -> int:
@@ -245,25 +313,22 @@ async def operar(cfg: Config, con_panel: bool, liquidar: bool) -> int:
     from src.utils.logger import configurar
     from src.utils.telegram import Telegram
 
-    log = configurar(cfg.log_archivo, cfg.log_nivel, not con_panel, [cfg.api_key, cfg.api_secret, cfg.telegram_token])
+    secretos = [cfg.api_key, cfg.api_secret, cfg.ripio_key, cfg.ripio_secret, cfg.telegram_token]
+    log = configurar(cfg.log_archivo, cfg.log_nivel, not con_panel, secretos)
     telegram = Telegram(cfg.telegram_token, cfg.telegram_chat)
     with UnaSolaInstancia(cfg.datos / f".{cfg.modo}.lock"):
-        mercado, motor = await preparar(cfg, telegram.avisar)
+        plazas = cuentas_reales(cfg) if cfg.modo == "real" else mercados_publicos(cfg)
         fondo: list[asyncio.Task] = []
+        motor = None
         try:
-            if liquidar:
-                await motor.recuperar()
-                await motor.cerrar(liquidar=True)
-                consola.print(f"Listo. Saldos del bot: { {m: round(v, 8) for m, v in motor.saldos.items() if abs(v) > 1e-9} }")
-                return 0
+            motor = await preparar(cfg, plazas, telegram.avisar)
+            motor.volviendo = liquidar
             await motor.iniciar()
-            if cfg.modo == "real":
-                await exigir_fondos(mercado, motor.e)
             _atender_senales(motor)
             log.info("Bot iniciado en modo %s con %.2f USDT", cfg.modo, motor.capital)
             telegram.avisar(f"🤖 Bot iniciado en modo {cfg.modo} con {motor.capital:.2f} USDT")
             noticias = None
-            if cfg.noticias:
+            if cfg.noticias and not liquidar:
                 noticias = Noticias(cfg.noticias_fuentes, cfg.noticias_pausan, cfg.noticias_intervalo, avisar=telegram.avisar)
                 motor.noticias_en_pausa = noticias.pausa
                 fondo.append(asyncio.create_task(noticias.correr()))
@@ -278,12 +343,15 @@ async def operar(cfg: Config, con_panel: bool, liquidar: bool) -> int:
             for t in fondo:
                 t.cancel()
             await asyncio.gather(*fondo, return_exceptions=True)
-            if not liquidar:
+            if motor:
                 await motor.cerrar()
-                log.info("Bot detenido. Capital %.2f USDT, ganado en ciclos %+.4f", motor.capital, motor.e.ganancia_ciclos)
-                telegram.avisar(f"🛑 Bot detenido. Capital {motor.capital:.2f} USDT, ciclos {motor.e.ganancia_ciclos:+.4f} USDT")
+                log.info("Bot detenido. Capital %.2f USDT, ganado %+.4f", motor.capital, motor.e.ganancia)
+                telegram.avisar(f"🛑 Bot detenido. Capital {motor.capital:.2f} USDT, ganado {motor.e.ganancia:+.4f} USDT")
+                if liquidar:
+                    consola.print("Todo está en Binance." if motor.en_casa() else "Quedó un movimiento sin terminar: repita la orden.")
+                    mostrar_saldos(motor.e)
             await telegram.cerrar()
-            await mercado.cerrar()
+            await asyncio.gather(*(p.cerrar() for p in plazas))
 
 
 def _atender_senales(motor) -> None:
@@ -293,30 +361,6 @@ def _atender_senales(motor) -> None:
             loop.add_signal_handler(s, motor.pedir_parada)
         except NotImplementedError:  # Windows
             signal.signal(s, lambda *_: loop.call_soon_threadsafe(motor.pedir_parada))
-
-
-def cambiar_estado(cfg: Config, reanudar: bool) -> int:
-    from src.utils.state import Almacen
-
-    almacen = Almacen(cfg.datos, cfg.modo)
-    e = almacen.leer()
-    if not e:
-        consola.print(f"No hay estado guardado en modo {cfg.modo}.")
-        return 0
-    if reanudar:
-        # la pérdida ya asumida deja de contar: el límite se mide desde ahora
-        e.detenido, e.capital_inicial, e.dia = "", 0.0, ""
-        almacen.guardar(e)
-        consola.print("Rehabilitado. El límite de pérdida se mide desde el capital actual.")
-        return 0
-    abiertas = (e.ordenes or {}).get("abiertas")
-    if cfg.modo == "real" and (abiertas or any(m not in ("USDT", "BNB") and v > 1e-9 for m, v in e.saldos.items())):
-        consola.print("Todavía hay órdenes o monedas del bot. Ejecute antes: python main.py --real --liquidar")
-        consola.print("Si sólo quedan restos por debajo del mínimo de Binance, borre el archivo " + str(almacen.ruta))
-        return 1
-    almacen.archivar()
-    consola.print("Listo: el próximo arranque empieza de cero. Lo anterior quedó archivado en data/.")
-    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -361,8 +405,6 @@ def main(argv: list[str] | None = None) -> int:
         consola.print(f"[red]{type(e).__name__}:[/red] {str(e)[:300]}")
         if "restricted location" in str(e):
             consola.print("Binance no atiende desde la ubicación de esta conexión. Ejecútelo desde su país.")
-        elif isinstance(e, ccxt.NetworkError):
-            consola.print("No pude hablar con Binance. Revise la conexión.")
         return 3
 
 

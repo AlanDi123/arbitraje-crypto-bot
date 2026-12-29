@@ -1,163 +1,147 @@
-"""Datos históricos reales de Binance para el backtest.
-
-Baja los archivos públicos oficiales (operaciones y velas de 1 segundo), verifica
-su checksum y guarda sólo lo útil: las operaciones de X/ARS que se hicieron lejos
-del valor justo, junto con los precios de referencia de antes y de después.
-
-El «valor justo» de X en pesos es X/USDT × USDT/ARS.
-"""
+"""Datos históricos reales para el backtest: operaciones de USDT/ARS en Ripio Trade
+y precio máximo y mínimo de cada minuto en Binance. Los dos son públicos."""
 
 from __future__ import annotations
 
-import hashlib
-import io
+import asyncio
 import time
-import urllib.error
-import urllib.request
-import zipfile
-from concurrent.futures import ProcessPoolExecutor
-from datetime import date, timedelta
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
+import aiohttp
 import numpy as np
 
-ARCHIVO_OFICIAL = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision/"
-DATOS = Path(__file__).resolve().parents[2] / "data" / "historico" / "binance_ars.npz"
-MONEDAS = ("ETH", "USDC", "BTC")
-VELAS = {"ETH": "1s", "USDC": "1m", "BTC": "1s"}
-RETRASOS = (1.0, 3.0)  # segundos entre mirar el precio, cotizar y cubrirse
-DISTANCIA_MINIMA = 0.002  # por debajo de esto ni siquiera se pagan las comisiones
-
-COLUMNAS = ["ts", "moneda", "lado", "precio", "cantidad"] + [
-    f"{campo}_{int(r)}s" for r in RETRASOS for campo in ("x_ref", "u_ref", "edad_ref", "x_cob", "u_cob")
-]
+DATOS = Path(__file__).resolve().parents[2] / "data" / "historico" / "usdt_ars.npz"
+VELAS = "https://data-api.binance.vision/api/v3/klines"
+OPERACIONES = "https://api.ripiotrade.co/v4/public/trades"
+DIA = 86400
+TICK = 0.1  # paso de precio en los dos exchanges
 
 
-def _bajar(ruta: str) -> bytes | None:
-    """Descarga un archivo verificando el checksum oficial. None si no existe."""
-    ultimo: Exception | None = None
-    for intento in range(4):
+@dataclass
+class Datos:
+    # Ripio, una fila por operación
+    t: np.ndarray
+    precio: np.ndarray
+    cantidad: np.ndarray
+    compra: np.ndarray  # quien tomó la punta compraba
+    # Binance, una fila por minuto desde `inicio`
+    inicio: int
+    alto: np.ndarray
+    bajo: np.ndarray
+
+    @classmethod
+    def leer(cls, ruta: Path = DATOS) -> "Datos":
+        with np.load(ruta, allow_pickle=False) as z:
+            return cls(z["t"].astype(np.int64), z["precio"] * TICK, z["cantidad"].astype(float), z["compra"],
+                       int(z["inicio"]), z["alto"] * TICK, z["bajo"] * TICK)  # fmt: skip
+
+    def guardar(self, ruta: Path = DATOS) -> None:
+        ticks = lambda x: np.rint(x / TICK).astype(np.int32)  # noqa: E731
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(ruta, t=self.t.astype(np.uint32), precio=ticks(self.precio), cantidad=self.cantidad.astype(np.float32),
+                            compra=self.compra, inicio=self.inicio, alto=ticks(self.alto), bajo=ticks(self.bajo))  # fmt: skip
+
+    @property
+    def fin(self) -> int:
+        return self.inicio + 60 * len(self.alto)
+
+    @property
+    def dias(self) -> float:
+        return (self.fin - self.inicio) / DIA
+
+    def recortar(self, desde: int, hasta: int | None = None) -> "Datos":
+        desde = max(self.inicio, desde - desde % 60)
+        hasta = min(self.fin, hasta or self.fin)
+        a, b = (desde - self.inicio) // 60, (hasta - self.inicio) // 60
+        s = (self.t >= desde) & (self.t < hasta)
+        return Datos(self.t[s], self.precio[s], self.cantidad[s], self.compra[s], desde, self.alto[a:b], self.bajo[a:b])
+
+
+def armar(operaciones: list[tuple], velas: list[tuple], inicio: int, fin: int) -> Datos:
+    """`operaciones`: (segundo, precio, cantidad, compra). `velas`: (segundo, máximo, mínimo)."""
+    ops = sorted(o for o in operaciones if inicio <= o[0] < fin)
+    n = (fin - inicio) // 60
+    alto, bajo = np.full(n, np.nan), np.full(n, np.nan)
+    for t, a, b in velas:
+        if inicio <= t < fin:
+            alto[(t - inicio) // 60], bajo[(t - inicio) // 60] = a, b
+    # un minuto sin operaciones conserva el precio del anterior
+    validos = np.flatnonzero(~np.isnan(alto))
+    if not len(validos):
+        raise RuntimeError("Binance no devolvió precios para ese período")
+    ultimo = validos[np.maximum(np.searchsorted(validos, np.arange(n), "right") - 1, 0)]
+    columnas = [np.array([o[i] for o in ops], dtype=tipo) for i, tipo in enumerate((np.int64, float, float, bool))]
+    return Datos(*columnas, inicio, alto[ultimo], bajo[ultimo])
+
+
+def actualizar(dias: int, ruta: Path = DATOS, avisar=print) -> None:
+    """Descarga sólo lo que falta. Ripio permite un pedido por segundo: unos 15 segundos por día de datos."""
+    fin = int(time.time()) // DIA * DIA
+    inicio = fin - dias * DIA
+    previos = Datos.leer(ruta) if ruta.exists() else None
+    if previos is not None and previos.inicio <= inicio < previos.fin:
+        desde = previos.fin
+    else:
+        previos, desde = None, inicio
+    if desde < fin:
+        avisar(f"Descargando {(fin - desde) // DIA} días. Tarda alrededor de {(fin - desde) / DIA / 4:.0f} minutos.")
+        nuevos = armar(*asyncio.run(_bajar(desde, fin, avisar)), desde, fin)
+        if previos is not None:
+            juntar = lambda c: np.concatenate([getattr(previos, c), getattr(nuevos, c)])  # noqa: E731
+            nuevos = Datos(*(juntar(c) for c in ("t", "precio", "cantidad", "compra")), previos.inicio, juntar("alto"), juntar("bajo"))
+    else:
+        nuevos = previos
+    nuevos.recortar(inicio).guardar(ruta)
+    avisar(f"Listo: {ruta}")
+
+
+async def _bajar(desde: int, hasta: int, avisar) -> tuple[list, list]:
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), trust_env=True) as s:
+        return tuple(await asyncio.gather(_operaciones(s, desde, hasta, avisar), _velas(s, desde, hasta)))
+
+
+async def _json(s: aiohttp.ClientSession, url: str, params: dict):
+    for intento in range(8):
         try:
-            with urllib.request.urlopen(ARCHIVO_OFICIAL + ruta, timeout=120) as r:
-                cuerpo = r.read()
-            with urllib.request.urlopen(ARCHIVO_OFICIAL + ruta + ".CHECKSUM", timeout=60) as r:
-                esperado = r.read().decode().split()[0]
-            if hashlib.sha256(cuerpo).hexdigest() != esperado:
-                raise ValueError("checksum incorrecto")
-            return cuerpo
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                return None
-            ultimo = e
-        except (OSError, ValueError) as e:
-            ultimo = e
-        time.sleep(2**intento)
-    raise RuntimeError(f"No se pudo descargar {ruta}: {ultimo}")
+            async with s.get(url, params=params) as r:
+                r.raise_for_status()
+                return await r.json(content_type=None)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            error = e
+            await asyncio.sleep(3 * (intento + 1))
+    raise RuntimeError(f"No pude descargar {url}: {error}")
 
 
-def _csv(cuerpo: bytes) -> list[list[str]]:
-    with zipfile.ZipFile(io.BytesIO(cuerpo)) as z:
-        texto = z.read(z.namelist()[0]).decode()
-    return [f.split(",") for f in texto.splitlines() if f and f[0].isdigit()]
+async def _velas(s: aiohttp.ClientSession, desde: int, hasta: int) -> list[tuple]:
+    filas: list[tuple] = []
+    while desde < hasta:
+        d = await _json(s, VELAS, {"symbol": "USDTARS", "interval": "1m", "startTime": desde * 1000, "endTime": hasta * 1000 - 1, "limit": 1000})
+        if not d:
+            break
+        filas += [(int(v[0]) // 1000, float(v[2]), float(v[3])) for v in d]
+        desde = filas[-1][0] + 60
+        await asyncio.sleep(0.1)
+    return filas
 
 
-def _segundos(marca: str) -> float:
-    n = int(marca)
-    return n / 1e6 if n > 10**14 else n / 1e3  # Binance pasó de milisegundos a microsegundos en 2025
-
-
-def _operaciones(par: str, dia: str):
-    cuerpo = _bajar(f"data/spot/daily/aggTrades/{par}/{par}-aggTrades-{dia}.zip")
-    if cuerpo is None:
-        return None
-    f = _csv(cuerpo)
-    return (
-        np.array([_segundos(x[5]) for x in f]),
-        np.array([float(x[1]) for x in f]),
-        np.array([float(x[2]) for x in f]),
-        np.array([x[6].strip().lower() == "true" for x in f]),  # True: alguien vendió contra la punta compradora
-    )
-
-
-def _cierres(par: str, intervalo: str, dia: str):
-    cuerpo = _bajar(f"data/spot/daily/klines/{par}/{intervalo}/{par}-{intervalo}-{dia}.zip")
-    if cuerpo is None:
-        return None
-    f = _csv(cuerpo)
-    paso = 1.0 if intervalo == "1s" else 60.0
-    return np.array([_segundos(x[0]) + paso for x in f]), np.array([float(x[4]) for x in f])
-
-
-def _ultimo(serie, t):
-    """Último valor conocido en el instante t (nunca mira el futuro)."""
-    i = np.searchsorted(serie[0], t, side="right") - 1
-    ok = i >= 0
-    i = np.maximum(i, 0)
-    return np.where(ok, serie[1][i], np.nan), np.where(ok, t - serie[0][i], np.inf)
-
-
-def procesar_dia(dia: str):
-    """Devuelve (candidatas, precios por hora) de un día, o None si faltan archivos."""
-    usdt = _operaciones("USDTARS", dia)
-    if usdt is None:
-        return None
-    ut, up, _, um = usdt
-    compra, venta = (ut[um], up[um]), (ut[~um], up[~um])  # puntas compradora y vendedora
-    if not len(compra[0]) or not len(venta[0]):
-        return None
-    filas, cierres = [], {}
-    for n, moneda in enumerate(MONEDAS):
-        ops, velas = _operaciones(f"{moneda}ARS", dia), _cierres(f"{moneda}USDT", VELAS[moneda], dia)
-        if velas is not None:
-            cierres[moneda] = velas
-        if ops is None or velas is None:
-            continue
-        t, p, q, m = ops
-        for lado, mascara in ((0, m), (1, ~m)):  # 0: el bot compra X; 1: el bot vende X
-            tt, pp, qq = t[mascara], p[mascara], q[mascara]
-            if not len(tt):
-                continue
-            punta = compra if lado == 0 else venta
-            cols, cerca = [], np.zeros(len(tt), bool)
-            for r in RETRASOS:
-                x0, _ = _ultimo(velas, tt - r)
-                u0, edad = _ultimo(punta, tt - r)
-                x1, _ = _ultimo(velas, tt + r)
-                u1, _ = _ultimo(punta, tt + 2 * r)
-                cols += [x0, u0, edad, x1, u1]
-                justo = x0 * u0
-                with np.errstate(invalid="ignore"):
-                    cerca |= (pp <= justo * (1 - DISTANCIA_MINIMA)) if lado == 0 else (pp >= justo * (1 + DISTANCIA_MINIMA))
-            a = np.column_stack([tt, np.full(len(tt), n), np.full(len(tt), lado), pp, qq, *cols])
-            filas.append(a[cerca])
-    horas = np.arange(np.floor(ut[0] / 3600) * 3600 + 3600, ut[-1], 3600)
-    nada = np.full(len(horas), np.nan)
-    precios = np.column_stack(
-        [horas, _ultimo((ut, up), horas)[0]] + [_ultimo(cierres[m], horas)[0] if m in cierres else nada for m in MONEDAS]
-    )
-    return (np.vstack(filas) if filas else np.zeros((0, len(COLUMNAS)))), precios
-
-
-def actualizar(dias: int = 90, fin: date | None = None, destino: Path = DATOS, procesos: int = 8, aviso=print) -> Path:
-    """Descarga y procesa los últimos `dias` días disponibles."""
-    fin = fin or (date.today() - timedelta(days=2))
-    lista = [(fin - timedelta(days=i)).isoformat() for i in range(dias)][::-1]
-    with ProcessPoolExecutor(procesos) as ex:
-        partes = list(ex.map(procesar_dia, lista))
-    faltan = [d for d, r in zip(lista, partes) if r is None]
-    partes = [r for r in partes if r is not None]
-    if not partes:
-        raise RuntimeError("Binance no tiene archivos para esas fechas")
-    candidatas = np.vstack([p[0] for p in partes])
-    candidatas = candidatas[np.argsort(candidatas[:, 0], kind="stable")]
-    destino.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(
-        destino,
-        columnas=np.array(COLUMNAS),
-        monedas=np.array(MONEDAS),
-        candidatas=candidatas,
-        precios=np.vstack([p[1] for p in partes]),
-        dias=np.array([d for d in lista if d not in faltan]),
-    )
-    aviso(f"{len(partes)} días procesados, {len(faltan)} sin archivo, {len(candidatas)} operaciones candidatas → {destino}")
-    return destino
+async def _operaciones(s: aiohttp.ClientSession, desde: int, hasta: int, avisar) -> list[tuple]:
+    """Va hacia atrás con el cursor de Ripio, que ignora el número de página."""
+    iso = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")  # noqa: E731
+    segundos = lambda f: datetime.fromisoformat(f.replace("Z", "+00:00")).timestamp()  # noqa: E731
+    vistas: dict[str, tuple] = {}
+    cursor, paginas = iso(hasta), 0
+    while segundos(cursor) > desde:
+        inicio = time.monotonic()
+        tope = max(desde, segundos(cursor) - 5 * DIA)  # Ripio rechaza períodos muy largos
+        d = (await _json(s, OPERACIONES, {"pair": "USDT_ARS", "start_time": iso(tope), "end_time": cursor, "page_size": 200}))["data"]
+        for x in d["trades"]:
+            vistas[x["id"]] = (int(segundos(x["date"])), float(x["price"]), float(x["amount"]), x["taker_side"] == "buy")
+        siguiente = d.get("nc")
+        cursor = siguiente if len(d["trades"]) == 200 and siguiente and siguiente < cursor else iso(tope)
+        paginas += 1
+        if paginas % 100 == 0:
+            avisar(f"  Ripio: ya llegué al {cursor[:10]}")
+        await asyncio.sleep(max(0.0, 1.05 - (time.monotonic() - inicio)))
+    return list(vistas.values())

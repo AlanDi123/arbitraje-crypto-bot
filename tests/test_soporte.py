@@ -8,43 +8,53 @@ from email.utils import formatdate
 import pytest
 
 from src.api.comparador import interpretar, rutas
-from src.arbitrage.model import Punta
-from src.arbitrage.risk import A_USDT, NO_COTIZAR, OPERAR, Riesgo
+from src.arbitrage.risk import ESPERAR, OPERAR, VOLVER, Riesgo
 from src.news.analyzer import VIGENCIA, Noticias, es_alarma
 from src.utils import logger
 from src.utils.bloqueo import UnaSolaInstancia
-from src.utils.config import Config, ErrorDeConfiguracion
-from src.utils.state import Almacen, Estado
+from src.utils.config import Config, ErrorDeConfiguracion, cvu_valido
+from src.utils.state import Almacen, Estado, EstadoIlegible
 
 DIA = 86_400
-
-
-def puntas(eth=2000.0, usdt=1700.0):
-    return {"ETH/USDT": Punta(eth, eth), "USDT/ARS": Punta(usdt, usdt)}
 
 
 # -- frenos --------------------------------------------------------------------
 
 
-def test_perdida_diaria_se_levanta_al_dia_siguiente(tmp_path):
-    r, e = Riesgo(tmp_path / "PARAR", 0.03, 0.10, 0.006), Estado("simulado", capital_inicial=100)
-    assert r.evaluar(e, 100, puntas(), DIA).accion == OPERAR
-    assert r.evaluar(e, 96.9, puntas(), DIA + 60).accion == A_USDT
-    assert r.evaluar(e, 96.9, puntas(), 2 * DIA + 60).accion == OPERAR
+@pytest.fixture
+def riesgo(tmp_path):
+    return Riesgo(tmp_path / "PARAR", 0.03, 0.10, 0.02), Estado("simulado", capital_inicial=100)
 
 
-def test_perdida_total_es_definitiva(tmp_path):
-    r, e = Riesgo(tmp_path / "PARAR", 1, 0.10, 0.006), Estado("simulado", capital_inicial=100)
-    assert r.evaluar(e, 89.9, puntas(), DIA).accion == A_USDT
-    assert r.evaluar(e, 120, puntas(), 9 * DIA).accion == A_USDT
+def test_perdida_diaria_se_levanta_al_dia_siguiente(riesgo):
+    r, e = riesgo
+    assert r.evaluar(e, 100, 1700, DIA).accion == OPERAR
+    assert r.evaluar(e, 96.9, 1700, DIA + 60).accion == ESPERAR
+    assert r.evaluar(e, 96.9, 1700, 2 * DIA + 60).accion == OPERAR
 
 
-def test_salto_de_precio_frena_unos_segundos(tmp_path):
-    r, e = Riesgo(tmp_path / "PARAR", 0.03, 0.10, 0.006), Estado("simulado", capital_inicial=100)
-    r.evaluar(e, 100, puntas(), DIA)
-    assert r.evaluar(e, 100, puntas(eth=1980), DIA + 2).accion == NO_COTIZAR
-    assert r.evaluar(e, 100, puntas(eth=1980), DIA + 6).accion == NO_COTIZAR
-    assert r.evaluar(e, 100, puntas(eth=1980), DIA + 13).accion == OPERAR
+def test_perdida_total_es_definitiva(riesgo):
+    r, e = riesgo
+    r.perdida_diaria = 1
+    assert r.evaluar(e, 89.9, 1700, DIA).accion == VOLVER
+    assert r.evaluar(e, 120, 1700, 9 * DIA).accion == VOLVER
+
+
+def test_salto_del_dolar_espera_diez_minutos(riesgo):
+    r, e = riesgo
+    r.evaluar(e, 100, 1700, DIA)
+    assert r.evaluar(e, 100, 1740, DIA + 5).accion == ESPERAR
+    assert r.evaluar(e, 100, 1740, DIA + 300).accion == ESPERAR
+    assert r.evaluar(e, 100, 1740, DIA + 606).accion == OPERAR
+    assert r.evaluar(e, 100, 1900, DIA + 9000).accion == OPERAR, "después de horas sin mirar no es un salto"
+
+
+def test_parada_manual(riesgo):
+    r, e = riesgo
+    r.archivo_parar.touch()
+    assert r.evaluar(e, 100, 1700, DIA).accion == VOLVER
+    r.archivo_parar.unlink()
+    assert r.evaluar(e, 100, 1700, DIA).accion == OPERAR
 
 
 # -- configuración ---------------------------------------------------------------
@@ -52,8 +62,8 @@ def test_salto_de_precio_frena_unos_segundos(tmp_path):
 
 def test_por_defecto_simula_y_no_pide_claves():
     c = Config.cargar("no-existe.env", entorno={})
-    assert c.modo == "simulado" and [x.nombre for x in c.cotizaciones] == ["ETH_COMPRA"]
-    with pytest.raises(ErrorDeConfiguracion, match="BINANCE_API_KEY"):
+    assert c.modo == "simulado"
+    with pytest.raises(ErrorDeConfiguracion, match="BINANCE_API_KEY.*BINANCE_CVU.*RIPIO_SECRET_KEY"):
         c.exigir_credenciales()
 
 
@@ -71,11 +81,19 @@ def test_las_claves_de_ejemplo_no_cuentan():
 @pytest.mark.parametrize(
     "clave, valor",
     [("INITIAL_CAPITAL_USDT", "-5"), ("INITIAL_CAPITAL_USDT", "mucho"), ("INITIAL_CAPITAL_USDT", "nan"), ("MIN_PROFIT_PERCENT", "0"),
-     ("COTIZACIONES", "ETH"), ("COTIZACIONES", "ETH_COMPRA,ETH_COMPRA"), ("MODO", "verdadero"), ("NOTICIAS", "quizas")],
+     ("RED", "ERC20"), ("BINANCE_CVU", "123"), ("MODO", "verdadero"), ("NOTICIAS", "quizas")],
 )  # fmt: skip
 def test_configuracion_invalida_se_explica(clave, valor):
     with pytest.raises(ErrorDeConfiguracion, match=clave):
         Config.cargar("no-existe.env", entorno={clave: valor})
+
+
+def test_un_cvu_mal_copiado_no_pasa():
+    bueno = "2850590940090418135201"
+    assert cvu_valido(bueno)
+    assert not any(cvu_valido(bueno[:i] + str((int(bueno[i]) + 1) % 10) + bueno[i + 1 :]) for i in range(22))
+    c = Config.cargar("no-existe.env", entorno={"BINANCE_CVU": "28505909-4009041813520 1"})
+    assert c.cvu == bueno
 
 
 # -- disco --------------------------------------------------------------------------
@@ -84,11 +102,14 @@ def test_configuracion_invalida_se_explica(clave, valor):
 def test_estado_ida_y_vuelta_y_archivo_danado(tmp_path):
     a = Almacen(tmp_path, "real")
     assert a.leer() is None
-    e = Estado("real", 100.0, {"ARS": 1.5}, ciclos=3, ordenes={"abiertas": {}, "pendientes": []})
+    e = Estado("real", saldos={"ripio": {"ARS": 1.5}}, ciclos=3, envio={"cid": "x"})
     a.guardar(e)
     assert a.leer() == e and not list(tmp_path.glob("*.tmp"))
     a.ruta.write_text('{"modo": "re')
-    with pytest.raises(RuntimeError, match="dañado"):
+    with pytest.raises(EstadoIlegible, match="dañado"):
+        a.leer()
+    a.ruta.write_text('{"modo": "real", "saldos": {"ETH": 1}}')
+    with pytest.raises(EstadoIlegible, match="estrategia anterior"):
         a.leer()
 
 

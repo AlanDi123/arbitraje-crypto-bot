@@ -3,38 +3,62 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import dotenv_values
-
-from ..arbitrage.pricing import Cotizacion
 
 RAIZ = Path(__file__).resolve().parents[2]
 VERDADERO = {"1", "true", "si", "sí", "yes", "on"}
 FALSO = {"0", "false", "no", "off"}
 
 
+# nombre de cada red en Binance y en Ripio
+REDES = {"BSC": "bsc", "MATIC": "polygon", "TRX": "tron", "CELO": "celo", "AVAXC": "avalanche"}
+
+
 class ErrorDeConfiguracion(ValueError):
     """La configuración no permite arrancar; el mensaje dice cómo corregirla."""
+
+
+def cvu_valido(cvu: str) -> bool:
+    """Comprueba los dos dígitos verificadores: un número mal copiado no pasa."""
+    if not re.fullmatch(r"\d{22}", cvu):
+        return False
+    verificador = lambda n, pesos: (10 - sum(int(d) * p for d, p in zip(n, pesos)) % 10) % 10  # noqa: E731
+    return verificador(cvu[:7], (7, 1, 3, 9, 7, 1, 3)) == int(cvu[7]) and verificador(cvu[8:21], (3, 9, 7, 1) * 3 + (3,)) == int(cvu[21])
 
 
 @dataclass
 class Config:
     modo: str = "simulado"
     capital: float = 100.0
-    margen: float = 0.012
-    cotizaciones: list[Cotizacion] = field(default_factory=list)
-    pesos: dict[str, float] = field(default_factory=dict)
-    tope_cotizacion: float = 250.0
+    margen: float = 0.002
+    tope_ciclo: float = 500.0
+    ciclos_por_dia: int = 5
+    ciclos_por_mes: int = 30
+    paciencia: float = 360.0  # minutos que espera un comprador en Ripio
+    espera_parcial: float = 30.0  # minutos desde la primera venta hasta mover lo ya vendido
+    intervalo: float = 5.0
+    tolerancia: float = 0.002  # cuánto más que la mejor punta acepta pagar al recomprar
+    red: str = "BSC"
+    # comisiones y demoras: en modo real las comisiones se leen de las cuentas
     comision: float = 0.001
-    intervalo: float = 1.5
-    latencia: float = 0.5
-    tolerancia_cobertura: float = 0.003
+    ripio_maker: float = 0.0025
+    ripio_taker: float = 0.005
+    retiro_usdt: float = 0.01
+    retiro_pesos: float = 0.0
+    minutos_usdt: float = 6.0
+    minutos_pesos: float = 5.0
+    participacion: float = 0.3
     perdida_diaria: float = 0.03
     perdida_total: float = 0.10
     api_key: str = ""
     api_secret: str = ""
+    cvu: str = ""
+    ripio_key: str = ""
+    ripio_secret: str = ""
     telegram_token: str = ""
     telegram_chat: str = ""
     noticias: bool = True
@@ -79,37 +103,43 @@ class Config:
                 raise ErrorDeConfiguracion(f"{clave}={v!r} debe ser si o no")
             return v in VERDADERO
 
-        cotizaciones, pesos = [], {}
-        for parte in texto("COTIZACIONES", "ETH_COMPRA").split(","):
-            nombre, _, peso = parte.partition(":")
-            try:
-                c, p = Cotizacion.desde(nombre), float(peso or 1)
-            except ValueError as e:
-                raise ErrorDeConfiguracion(f"COTIZACIONES: {e}") from None
-            if p <= 0 or c.nombre in pesos:
-                raise ErrorDeConfiguracion(f"COTIZACIONES: {parte!r} repetida o con peso inválido")
-            cotizaciones.append(c)
-            pesos[c.nombre] = p
-
         modo = texto("MODO", "simulado").lower()
         if modo not in ("simulado", "real"):
             raise ErrorDeConfiguracion(f"MODO={modo!r} debe ser simulado o real")
+        red = texto("RED", "BSC").upper()
+        if red not in REDES:
+            raise ErrorDeConfiguracion(f"RED={red!r} debe ser una de: {', '.join(REDES)}")
+        cvu = re.sub(r"[\s-]", "", texto("BINANCE_CVU"))
+        if cvu and not cvu_valido(cvu):
+            raise ErrorDeConfiguracion("BINANCE_CVU no es un CVU válido: deben ser los 22 números que muestra Binance al depositar pesos")
         log_archivo = Path(texto("LOG_FILE", "data/logs/arbitrage_bot.log"))
         return cls(
             modo=modo,
             capital=numero("INITIAL_CAPITAL_USDT", 100, 0.01, 1e9),
-            margen=numero("MIN_PROFIT_PERCENT", 1.2, 0.05, 20) / 100,
-            cotizaciones=cotizaciones,
-            pesos=pesos,
-            tope_cotizacion=numero("MAX_POR_COTIZACION_USDT", 250, 1, 1e9),
+            margen=numero("MIN_PROFIT_PERCENT", 0.2, 0.01, 20) / 100,
+            tope_ciclo=numero("MAX_POR_CICLO_USDT", 500, 1, 1e9),
+            ciclos_por_dia=int(numero("CICLOS_POR_DIA", 5, 1, 1000)),
+            ciclos_por_mes=int(numero("CICLOS_POR_MES", 30, 1, 30000)),
+            paciencia=numero("PACIENCIA_MINUTOS", 360, 5, 10080),
+            espera_parcial=numero("ESPERA_PARCIAL_MINUTOS", 30, 0, 10080),
+            intervalo=numero("INTERVALO_SEGUNDOS", 5, 3, 300),
+            tolerancia=numero("TOLERANCIA_COMPRA_PERCENT", 0.2, 0.01, 5) / 100,
+            red=red,
             comision=numero("COMISION_PERCENT", 0.1, 0, 2) / 100,
-            intervalo=numero("INTERVALO_SEGUNDOS", 1.5, 0.5, 60),
-            latencia=numero("LATENCIA_SIMULADA_SEGUNDOS", 0.5, 0, 30),
-            tolerancia_cobertura=numero("TOLERANCIA_COBERTURA_PERCENT", 0.3, 0.01, 5) / 100,
+            ripio_maker=numero("RIPIO_MAKER_PERCENT", 0.25, 0, 5) / 100,
+            ripio_taker=numero("RIPIO_TAKER_PERCENT", 0.5, 0, 5) / 100,
+            retiro_usdt=numero("RETIRO_USDT", 0.01, 0, 100),
+            retiro_pesos=numero("RETIRO_PESOS_PERCENT", 0, 0, 10) / 100,
+            minutos_usdt=numero("MINUTOS_ENVIO_USDT", 6, 0, 1440),
+            minutos_pesos=numero("MINUTOS_ENVIO_PESOS", 5, 0, 1440),
+            participacion=numero("PARTICIPACION_PERCENT", 30, 1, 100) / 100,
             perdida_diaria=numero("PERDIDA_MAX_DIARIA_PERCENT", 3, 0.1, 100) / 100,
             perdida_total=numero("STOP_LOSS_PERCENT", 10, 0.1, 100) / 100,
             api_key=texto("BINANCE_API_KEY"),
             api_secret=texto("BINANCE_API_SECRET"),
+            cvu=cvu,
+            ripio_key=texto("RIPIO_API_KEY"),
+            ripio_secret=texto("RIPIO_SECRET_KEY"),
             telegram_token=texto("TELEGRAM_BOT_TOKEN"),
             telegram_chat=texto("TELEGRAM_CHAT_ID"),
             noticias=logico("NOTICIAS", True),
@@ -121,9 +151,12 @@ class Config:
         )
 
     def exigir_credenciales(self) -> None:
-        """Sólo hacen falta para operar con dinero real o verificar la cuenta."""
-        if not (self.api_key and self.api_secret):
-            raise ErrorDeConfiguracion("Faltan BINANCE_API_KEY y BINANCE_API_SECRET en el archivo .env")
+        """Sólo hacen falta para operar con dinero real o verificar las cuentas."""
+        datos = {"BINANCE_API_KEY": self.api_key, "BINANCE_API_SECRET": self.api_secret, "BINANCE_CVU": self.cvu,
+                 "RIPIO_API_KEY": self.ripio_key, "RIPIO_SECRET_KEY": self.ripio_secret}  # fmt: skip
+        faltan = [k for k, v in datos.items() if not v]
+        if faltan:
+            raise ErrorDeConfiguracion(f"Faltan en el archivo .env: {', '.join(faltan)}")
 
     @property
     def archivo_parar(self) -> Path:
