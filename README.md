@@ -44,7 +44,7 @@ cp .env.example .env              # si ya tenía un .env, cópielo de nuevo: cam
 | `python main.py --reanudar` | Vuelve a habilitar el bot después de una parada definitiva |
 | `python main.py --reiniciar` | Archiva lo anterior y empieza de cero |
 | `python main.py --comparar` | Compara USDT/ARS entre plataformas argentinas (sólo informa) |
-| `python main.py --actualizar-datos 30` | Agrega datos recientes al backtest |
+| `python main.py --actualizar-datos 270` | Baja los días que falten y deja los últimos 270 para el backtest |
 | `./run_bot.sh --daemon` | Lo deja encendido en segundo plano y lo reinicia si falla |
 | `./run_bot.sh --status`, `./run_bot.sh --stop` | Estado y apagado |
 
@@ -70,36 +70,38 @@ espera. Al borrarlo, sigue.
 
 ## Cuánto puede ganar
 
-Simulación con las operaciones reales de los dos exchanges en 108 días (12 de septiembre a 28 de
+Simulación con las operaciones reales de los dos exchanges en 270 días (3 de abril a 28 de
 diciembre de 2026), con el mismo motor que opera de verdad. USDT netos **en total, no por mes**:
 
 | Capital | Pesimista | Central | Optimista | Ciclos | Por ciclo | Central, sin el tope anual de Ripio |
 |--:|--:|--:|--:|--:|--:|--:|
 | 5 | no alcanza | no alcanza | no alcanza | | | no alcanza |
-| 10 | −0,16 | +0,34 | +0,79 | 19 | +0,03 | +0,34 |
-| 25 | +0,33 | +1,64 | +1,84 | 21 | +0,09 | +1,64 |
-| 50 | +1,13 | +3,03 | +4,67 | 19 | +0,17 | +3,03 |
-| **100** | **+2,24** | **+6,17** | **+6,76** | **18** | **+0,36** | **+7,03** |
-| 250 | +3,85 | +8,96 | +6,40 | 10 | +0,92 | +16,20 |
-| 500 o más | +4,52 | +6,46 | +6,47 | 6 | +1,11 | +22,75 |
+| 10 | −0,38 | −0,07 | +0,80 | 22 | +0,01 | −0,07 |
+| 25 | +0,02 | +1,55 | +2,23 | 27 | +0,07 | +1,55 |
+| 50 | +0,85 | +3,34 | +5,97 | 26 | +0,15 | +3,34 |
+| **100** | **+2,33** | **+6,49** | **+6,65** | **19** | **+0,37** | **+8,53** |
+| 250 | +2,99 | +4,69 | +6,76 | 10 | +0,51 | +18,90 |
+| 500 o más | +1,09 | +1,98 | +1,78 | 8 | +0,29 | +24,99 |
 
 «Ciclos» y «Por ciclo» son del escenario Central. Los escenarios cambian qué parte de cada compra
-ajena le toca al bot (10, 30 o 60 %) y cuánto tardan los envíos. Se reproduce con
-`python main.py --backtest`.
+ajena le toca al bot (10, 30 o 60 %) y cuánto tardan los envíos. El total descuenta también los
+viajes que volvieron sin vender. Se reproduce con `python main.py --backtest`, que tarda un par de
+minutos.
 
-**Es poco.** En el escenario Central, con 100 USDT o más, el tope anual de Ripio se agota dentro de
-esos 108 días: la cifra es la ganancia de **todo un año**, unos 6 a 9 USDT con cualquier capital.
+**Es poco.** En el escenario Central, con 100 USDT o más, el tope anual de Ripio se agota: la cifra
+es la ganancia de **todo un año**. Con más capital el cupo se gasta antes, en oportunidades peores, y
+por eso gana menos.
 
-**Y llega de golpe.** Con 100 USDT, los 18 ciclos cayeron en 6 fechas: 2, 23 y 30 de noviembre, y 25,
-26 y 27 de diciembre. Antes de noviembre no hubo ninguno. Son muy pocos casos para prometer que se
-repita, y el margen mínimo se eligió mirando estos mismos días.
+**Y llega de golpe.** Con 100 USDT, los 19 ciclos cayeron en 7 fechas: 6 de abril, 4 de mayo, 15 de
+julio, 2, 23 y 30 de noviembre, y 25 de diciembre. Son muy pocos casos para prometer que se repita, y
+el margen mínimo se eligió mirando parte de estos mismos días.
 
 Qué lo limita:
 
 - **Los retiros de pesos de Ripio.** Su centro de ayuda publica un tope de **3.000.000 de pesos por
   año**, unos 1.700 USDT vendidos en total. Se amplía presentando documentación de ingresos. Mientras
-  no lo haga, poner más de 250 USDT no sirve: agota el cupo en pocos ciclos.
-- **Las comisiones.** Si Ripio le cobra 0,5 % por retirar pesos, los 6,17 USDT de la tabla bajan a 1,09.
+  no lo haga, poner más de 100 USDT no sirve.
+- **Las comisiones.** Si Ripio le cobra 0,5 % por retirar pesos, los 6,49 USDT de la tabla bajan a 1,07.
   Con 1 % no hay ganancia.
 - **El robo a Binance del 29 de octubre.** Hasta el 1 de noviembre no dejó retirar USDT. Esos días
   Ripio pagó mucho más, pero nadie podía aprovecharlo: están excluidos de la tabla.
@@ -110,7 +112,7 @@ Qué lo limita:
   recalcula al arrancar.
 - **Recomendado: 100 USDT.** Con menos de 25, los redondeos de Binance (compra de a 1 USDT entero) se
   llevan casi todo.
-- **Máximo útil: 250 USDT** con el tope anual de Ripio; 500 si se lo amplían.
+- **Máximo útil: 100 USDT** con el tope anual de Ripio; 500 si se lo amplían.
 
 ### Qué otras rutas se midieron
 
@@ -126,7 +128,7 @@ Qué lo limita:
 
 - **Quedarse en pesos.** Entre la venta y la recompra el dinero está en pesos. Si el dólar salta en
   ese rato, el ciclo pierde. La simulación supone que Binance acredita los pesos en 5 minutos. Si
-  tarda entre una hora y un día, la ganancia baja a alrededor de la mitad y aparecen ciclos con
+  tarda entre una hora y un día, la ganancia baja a la mitad o menos y aparecen ciclos con
   pérdida; con dos días, casi desaparece.
 - **Los exchanges.** Pueden frenar retiros, como hizo Binance en octubre, pedir documentación por el
   movimiento repetido de pesos o cambiar sus comisiones. El dinero en camino queda esperando.

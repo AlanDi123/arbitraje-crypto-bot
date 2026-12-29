@@ -1,5 +1,5 @@
 > **⚠️ Cifras de la versión anterior; la conclusión sigue en pie: no pida un préstamo para esto.**
-> Con el límite de retiros de Ripio, la ganancia histórica no pasa de unos 9 USDT por año aunque ponga más
+> Con el límite de retiros de Ripio, la ganancia histórica no pasa de unos 7 USDT por año aunque ponga más
 > capital (vea [README.md](README.md#cuánto-puede-ganar)), muy por debajo de cualquier cuota de esta tabla. Las tasas no están actualizadas.
 
 # 📊 ANÁLISIS FINANCIERO: ¿CONVIENE SACAR PRÉSTAMO PARA ARBITRAJE?
