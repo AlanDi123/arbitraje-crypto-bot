@@ -1,3 +1,6 @@
+> **⚠️ Guía de la versión anterior.** El mínimo de 333 USDT salía de pagar 2 USDT por envío. El bot
+> actual usa BSC, que cuesta 0,01 USDT: vea [capital mínimo](README.md#capital-mínimo). Los precios, comisiones y límites de abajo no están verificados.
+
 # 📈 GUÍA PARA ACUMULAR 333-1000 USDT Y EMPEZAR A OPERAR
 
 ## 💰 ¿POR QUÉ NECESITAS ESTE CAPITAL?
@@ -124,13 +127,8 @@ Total acumulado: 374 USDT ✅ ¡LISTO PARA OPERAR!
 2. Ve a **"Comprar Crypto"** → **"Transferencia Bancaria"**
 3. Selecciona **ARS** (Pesos Argentinos)
 4. Ingresa el monto (ej: $50,000 ARS)
-5. Binance te da datos bancarios:
-   ```
-   Banco: Santander
-   CBU: 0000003100000000000000
-   Alias: BINANCE.AR
-   Titular: Binance Argentina
-   ```
+5. Binance le muestra los datos bancarios **dentro de su cuenta**. Use sólo esos: los que
+   figuraban antes en esta guía eran inventados y se quitaron.
 6. Haz la transferencia desde tu home banking
 7. Espera 5-30 minutos (horario bancario)
 8. Los ARS aparecen en tu cuenta Binance

@@ -40,6 +40,15 @@ ENV/
 # Logs
 data/logs/*.log
 data/logs/*.json
+data/logs/*.csv
+data/logs/*.log.*
+
+# Estado del bot (saldos y órdenes)
+data/estado_*.json
+data/.*.lock
+data/.bot.pid
+data/.detener
+data/PARAR
 
 # Models
 data/models/*.pkl

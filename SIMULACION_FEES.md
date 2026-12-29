@@ -1,3 +1,6 @@
+> **⚠️ Documento histórico.** Calcula arbitraje entre Binance y MEXC con comisiones y promociones
+> vencidas. Las cifras actuales, con operaciones reales, están en [README.md](README.md#cuánto-puede-ganar).
+
 # 📊 SIMULACIÓN DE ARBITRAJE CON FEES REALES
 
 ## ⚙️ CONFIGURACIÓN ACTUAL
