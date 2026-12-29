@@ -9,7 +9,7 @@ import pytest
 from src.api.plaza import EN_CURSO, HECHO, Cupo, Plaza, Rechazo
 from src.api.simulado import simular_cuentas
 from src.arbitrage.backtester import ESCENARIOS, REGLAS, simular
-from src.arbitrage.historical import Datos, armar
+from src.arbitrage.historical import Datos, _operaciones, armar
 from src.arbitrage.model import COMPRA, VENTA, Libro, Operacion, Reglas, Tarifa, redondear
 from src.arbitrage.pricing import Costos, ganancia, precio_medio, precio_minimo, precio_pasivo, usdt_final
 
@@ -219,6 +219,19 @@ def test_historial_ida_y_vuelta(tmp_path):
         np.testing.assert_allclose(getattr(e, campo), getattr(d, campo), atol=1e-6)
     r = e.recortar(e.inicio + 86400)
     assert r.dias == 1 and r.t.min() >= r.inicio and len(r.alto) == 1440
+
+
+@pytest.mark.asyncio
+async def test_descarga_saltea_operaciones_incompletas(monkeypatch):
+    completa = {"id": "a", "date": "2026-05-13T14:00:00.000Z", "price": 1470, "amount": 5, "taker_side": "buy"}
+    incompleta = {"id": "b", "date": "2026-05-13T13:59:00.000Z", "price": 1470, "amount": 5}
+
+    async def _json(s, url, params):
+        return {"data": {"trades": [completa, incompleta], "nc": None}}
+
+    monkeypatch.setattr("src.arbitrage.historical._json", _json)
+    desde = 1778680800 - 3600
+    assert await _operaciones(None, desde, desde + 7200, print) == [(1778680800, 1470.0, 5.0, True)]
 
 
 def test_minutos_sin_operaciones_conservan_el_precio():

@@ -137,6 +137,8 @@ async def _operaciones(s: aiohttp.ClientSession, desde: int, hasta: int, avisar)
         tope = max(desde, segundos(cursor) - 5 * DIA)  # Ripio rechaza períodos muy largos
         d = (await _json(s, OPERACIONES, {"pair": "USDT_ARS", "start_time": iso(tope), "end_time": cursor, "page_size": 200}))["data"]
         for x in d["trades"]:
+            if not x.get("taker_side"):
+                continue  # Ripio publica alguna sin decir quién la inició: no se puede usar
             vistas[x["id"]] = (int(segundos(x["date"])), float(x["price"]), float(x["amount"]), x["taker_side"] == "buy")
         siguiente = d.get("nc")
         cursor = siguiente if len(d["trades"]) == 200 and siguiente and siguiente < cursor else iso(tope)

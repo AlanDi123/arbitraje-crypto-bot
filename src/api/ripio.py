@@ -98,7 +98,7 @@ class MercadoRipio(Plaza):
             f"{PUBLICA}/trades",
             {"pair": PAR_RIPIO, "start_time": _iso(max(desde, ahora - 5 * 86400)), "end_time": _iso(ahora + 60), "page_size": 200},
         )
-        # lo recién hecho aparece unos segundos sin `taker_side`: se lo toma cuando esté completo
+        # algunas aparecen sin `taker_side`; si después se completa, se la toma en otra consulta
         ops = [
             Operacion(t["id"], _ts(t["date"]), float(t["price"]), float(t["amount"]), t["taker_side"] == "buy")
             for t in d["trades"]
