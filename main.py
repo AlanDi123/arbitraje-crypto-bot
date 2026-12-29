@@ -74,7 +74,7 @@ def hacer_backtest(cfg: Config, capital: float | None, ver_ciclos: bool) -> None
         f"retiro de pesos {cfg.retiro_pesos:.2%}. Límites de Ripio: {cfg.retiros_por_dia} retiros de pesos por día, {cfg.retiros_por_mes} por mes "
         + (f"y {cfg.pesos_por_ano:,.0f} pesos por año." if cfg.pesos_por_ano < float("inf") else "y sin tope anual.")
     )
-    tabla_capitales(resultados, consola)
+    tabla_capitales(resultados, consola, cfg.pesos_por_ano)
     if capital:
         for nombre, r in resultados[capital].items():
             ganados = sum(c["ganancia_usdt"] > 0 for c in r.ciclos)

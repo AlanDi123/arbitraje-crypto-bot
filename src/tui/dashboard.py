@@ -74,23 +74,27 @@ async def mostrar(motor: Motor, noticias=None) -> None:
             await asyncio.sleep(0.5)
 
 
-def tabla_capitales(resultados: dict[float, dict[str, Resultado]], consola: Console) -> None:
+def tabla_capitales(resultados: dict[float, dict[str, Resultado]], consola: Console, tope_anual: float = float("inf")) -> None:
     dias = next(iter(resultados.values()))["Central"].dias
-    t = Table(title=f"Ganancia neta por mes según el capital, en USDT\n({dias:.0f} días de operaciones reales de Ripio y Binance)")
-    for c in ("Capital", "Ciclos/mes", "Por ciclo", *(e.nombre for e in ESCENARIOS)):
+    t = Table(title=f"Ganancia neta total en {dias:.0f} días según el capital, en USDT\n(operaciones reales de Ripio y Binance)")
+    for c in ("Capital", "Ciclos", "Por ciclo", *(e.nombre for e in ESCENARIOS)):
         t.add_column(c, justify="right", no_wrap=True)
-    insuficientes = []
+    insuficientes, agotados = [], []
     for capital, r in resultados.items():
         central = r["Central"]
         if central.sin_capital:
             insuficientes.append(f"{capital:g}")
             continue
         n = len(central.ciclos)
-        t.add_row(f"{capital:g}", f"{n / dias * 30:.1f}", color(sum(c["ganancia_usdt"] for c in central.ciclos) / n if n else 0.0, "{:+.3f}"),
-                  *(color(r[e.nombre].al_mes) for e in ESCENARIOS))  # fmt: skip
+        if sum(c["vendido_usdt"] * c["precio_venta"] for c in central.ciclos) > 0.9 * tope_anual:
+            agotados.append(f"{capital:g}")
+        t.add_row(f"{capital:g}", f"{n}", color(sum(c["ganancia_usdt"] for c in central.ciclos) / n if n else 0.0, "{:+.3f}"),
+                  *(color(r[e.nombre].ganancia) for e in ESCENARIOS))  # fmt: skip
     if t.row_count:
         consola.print(t)
         consola.print("Ciclos y ganancia por ciclo son del escenario Central.")
+    if agotados:
+        consola.print(f"Con {', '.join(agotados)} USDT se agota el tope anual de pesos de Ripio: esa ganancia es la de todo un año, no se repite.")
     if insuficientes:
         consola.print(f"Con {', '.join(insuficientes)} USDT no se llega a los mínimos de retiro.")
 

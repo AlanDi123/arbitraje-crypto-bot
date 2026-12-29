@@ -66,10 +66,6 @@ class Resultado:
     def ganancia(self) -> float:
         return self.final - self.capital
 
-    @property
-    def al_mes(self) -> float:
-        return self.ganancia / self.dias * 30 if self.dias else 0.0
-
 
 class Reloj:
     t = 0.0

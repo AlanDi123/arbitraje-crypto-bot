@@ -197,7 +197,7 @@ def test_panel_se_dibuja(mundo, cfg):
 def test_backtest_desde_la_linea_de_comandos(mundo, tmp_path):
     assert programa.main(["--backtest", "--capital", "100"]) == 0
     t = texto()
-    assert "Pesimista" in t and "no garantizan" in t
+    assert "Pesimista" in t and "no garantizan" in t and "se agota el tope anual" in t
     assert (tmp_path / "logs" / "backtest_100.csv").read_text().startswith("numero,")
 
 

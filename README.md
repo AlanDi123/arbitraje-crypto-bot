@@ -71,31 +71,35 @@ espera. Al borrarlo, sigue.
 ## Cuánto puede ganar
 
 Simulación con las operaciones reales de los dos exchanges en 108 días (12 de septiembre a 28 de
-diciembre de 2026), con el mismo motor que opera de verdad. USDT **netos por mes**:
+diciembre de 2026), con el mismo motor que opera de verdad. USDT netos **en total, no por mes**:
 
-| Capital | Pesimista | Central | Optimista | Por ciclo | Central, si Ripio le quita el tope anual |
-|--:|--:|--:|--:|--:|--:|
-| 5 | no alcanza | no alcanza | no alcanza | | no alcanza |
-| 10 | −0,04 | +0,09 | +0,22 | +0,03 | +0,09 |
-| 25 | +0,09 | +0,46 | +0,51 | +0,09 | +0,46 |
-| 50 | +0,31 | +0,84 | +1,30 | +0,17 | +0,84 |
-| **100** | **+0,62** | **+1,71** | **+1,88** | **+0,36** | **+1,95** |
-| 250 | +1,07 | +2,49 | +1,78 | +0,92 | +4,50 |
-| 500 o más | +1,26 | +1,79 | +1,80 | +1,11 | +6,32 |
+| Capital | Pesimista | Central | Optimista | Ciclos | Por ciclo | Central, sin el tope anual de Ripio |
+|--:|--:|--:|--:|--:|--:|--:|
+| 5 | no alcanza | no alcanza | no alcanza | | | no alcanza |
+| 10 | −0,16 | +0,34 | +0,79 | 19 | +0,03 | +0,34 |
+| 25 | +0,33 | +1,64 | +1,84 | 21 | +0,09 | +1,64 |
+| 50 | +1,13 | +3,03 | +4,67 | 19 | +0,17 | +3,03 |
+| **100** | **+2,24** | **+6,17** | **+6,76** | **18** | **+0,36** | **+7,03** |
+| 250 | +3,85 | +8,96 | +6,40 | 10 | +0,92 | +16,20 |
+| 500 o más | +4,52 | +6,46 | +6,47 | 6 | +1,11 | +22,75 |
 
-«Por ciclo» es del escenario Central. Los escenarios cambian qué parte de cada compra ajena le toca
-al bot (10, 30 o 60 %) y cuánto tardan los envíos. Se reproduce con `python main.py --backtest`.
+«Ciclos» y «Por ciclo» son del escenario Central. Los escenarios cambian qué parte de cada compra
+ajena le toca al bot (10, 30 o 60 %) y cuánto tardan los envíos. Se reproduce con
+`python main.py --backtest`.
 
-**Es poco, y llega de golpe.** Con 100 USDT, el escenario Central hizo 18 ciclos en 108 días, todos
-en 6 fechas: 2, 23 y 30 de noviembre, y 25, 26 y 27 de diciembre. Antes de noviembre no hubo ninguno.
-Son muy pocos casos para prometer que se repita.
+**Es poco.** En el escenario Central, con 100 USDT o más, el tope anual de Ripio se agota dentro de
+esos 108 días: la cifra es la ganancia de **todo un año**, unos 6 a 9 USDT con cualquier capital.
+
+**Y llega de golpe.** Con 100 USDT, los 18 ciclos cayeron en 6 fechas: 2, 23 y 30 de noviembre, y 25,
+26 y 27 de diciembre. Antes de noviembre no hubo ninguno. Son muy pocos casos para prometer que se
+repita, y el margen mínimo se eligió mirando estos mismos días.
 
 Qué lo limita:
 
 - **Los retiros de pesos de Ripio.** Su centro de ayuda publica un tope de **3.000.000 de pesos por
   año**, unos 1.700 USDT vendidos en total. Se amplía presentando documentación de ingresos. Mientras
   no lo haga, poner más de 250 USDT no sirve: agota el cupo en pocos ciclos.
-- **Las comisiones.** Si Ripio le cobra 0,5 % por retirar pesos, los 1,71 USDT por mes bajan a 0,30.
+- **Las comisiones.** Si Ripio le cobra 0,5 % por retirar pesos, los 6,17 USDT de la tabla bajan a 1,09.
   Con 1 % no hay ganancia.
 - **El robo a Binance del 29 de octubre.** Hasta el 1 de noviembre no dejó retirar USDT. Esos días
   Ripio pagó mucho más, pero nadie podía aprovecharlo: están excluidos de la tabla.
@@ -121,8 +125,9 @@ Qué lo limita:
 ## Riesgos
 
 - **Quedarse en pesos.** Entre la venta y la recompra el dinero está en pesos. Si el dólar salta en
-  ese rato, el ciclo pierde. La simulación supone que Binance acredita los pesos en 5 minutos; si
-  tarda más de una hora, la ganancia baja a cerca de la mitad y aparecen ciclos con pérdida.
+  ese rato, el ciclo pierde. La simulación supone que Binance acredita los pesos en 5 minutos. Si
+  tarda entre una hora y un día, la ganancia baja a alrededor de la mitad y aparecen ciclos con
+  pérdida; con dos días, casi desaparece.
 - **Los exchanges.** Pueden frenar retiros, como hizo Binance en octubre, pedir documentación por el
   movimiento repetido de pesos o cambiar sus comisiones. El dinero en camino queda esperando.
 - **Impuestos.** No están incluidos. Consulte cómo declarar las ventas.
