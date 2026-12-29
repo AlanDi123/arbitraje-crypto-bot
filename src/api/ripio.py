@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from ..arbitrage.model import VENTA, Ejecucion, Libro, Operacion, Reglas, Tarifa, redondear
-from .plaza import EN_CURSO, HECHO, RECHAZADO, Cupo, Plaza, Rechazo, SinConexion
+from .plaza import EN_CURSO, HECHO, RECHAZADO, Cupo, Plaza, Rechazo, SinConexion, sin_sorpresas
 
 PUBLICA = "https://api.ripiotrade.co/v4/public"  # sin clave; puede tener hasta 30 s de demora
 TRADE = "https://api.ripio.com/trade"
@@ -66,6 +66,7 @@ class MercadoRipio(Plaza):
         self._turno = asyncio.Lock()
         self._ultimo = 0.0
 
+    @sin_sorpresas
     async def iniciar(self) -> None:
         d = await self._pedir("GET", f"{PUBLICA}/pairs")
         p = next((p for p in d if p["symbol"] == PAR_RIPIO), None)
@@ -80,6 +81,7 @@ class MercadoRipio(Plaza):
             comision_taker=self.taker,
         )
 
+    @sin_sorpresas
     async def libro(self) -> Libro:
         return self._libro(await self._pedir("GET", f"{PUBLICA}/orders/level-2", {"pair": PAR_RIPIO, "limit": 50}))
 
@@ -87,6 +89,7 @@ class MercadoRipio(Plaza):
         lado = lambda k, s: tuple(sorted(((float(n["price"]), float(n["amount"])) for n in d[k]), key=lambda n: s * n[0]))  # noqa: E731
         return Libro(lado("bids", -1), lado("asks", 1))
 
+    @sin_sorpresas
     async def operaciones(self, desde: float) -> list[Operacion]:
         # la hora final va adelantada: si no, el cierre de Ripio deja afuera lo recién hecho
         ahora = time.time()
@@ -95,7 +98,12 @@ class MercadoRipio(Plaza):
             f"{PUBLICA}/trades",
             {"pair": PAR_RIPIO, "start_time": _iso(max(desde, ahora - 5 * 86400)), "end_time": _iso(ahora + 60), "page_size": 200},
         )
-        ops = [Operacion(t["id"], _ts(t["date"]), float(t["price"]), float(t["amount"]), t["taker_side"] == "buy") for t in d["trades"]]
+        # lo recién hecho aparece unos segundos sin `taker_side`: se lo toma cuando esté completo
+        ops = [
+            Operacion(t["id"], _ts(t["date"]), float(t["price"]), float(t["amount"]), t["taker_side"] == "buy")
+            for t in d["trades"]
+            if t.get("taker_side")
+        ]
         return sorted((o for o in ops if o.ts >= desde), key=lambda o: o.ts)
 
     # -- transporte ---------------------------------------------------------------
@@ -154,6 +162,7 @@ class Ripio(MercadoRipio):
             h |= {"Authorization": self.clave, "Timestamp": marca, "Signature": firmar(self.secreto, marca, metodo, ruta, cuerpo)}
         return h
 
+    @sin_sorpresas
     async def iniciar(self) -> None:
         await super().iniciar()
         try:
@@ -170,23 +179,32 @@ class Ripio(MercadoRipio):
             **{**self.reglas.__dict__, "comision_maker": float(venta["maker"]) / 100, "comision_taker": float(venta["taker"]) / 100}
         )
 
+    @sin_sorpresas
     async def libro(self) -> Libro:
         """El libro privado: sin los 30 segundos de demora del público."""
         return self._libro(await self._pedir("GET", f"{TRADE}/book/orders/level-2", {"pair": PAR_RIPIO, "limit": 50}))
 
+    @sin_sorpresas
     async def saldo(self, moneda: str) -> float:
         for b in await self._pedir("GET", f"{TRADE}/user/balances"):
             if b["currency_code"] == moneda:
                 return float(b["available_amount"])
         return 0.0
 
+    @staticmethod
+    def _aceptado(r) -> None:
+        """Un «200 OK» sin número de operación no confirma nada: el motor tiene que preguntar."""
+        if not isinstance(r, dict) or not r.get("id"):
+            raise SinConexion("Ripio contestó sin número de operación")
+
     # -- órdenes ------------------------------------------------------------------
 
     async def ordenar(self, cid: str, lado: str, cantidad: float, precio: float, pasiva: bool) -> None:
         cuerpo = {"external_id": cid, "pair": PAR_RIPIO, "side": lado, "type": "limit", "amount": _numero(cantidad), "price": _numero(precio)}
         cuerpo |= {"post_only": True} if pasiva else {"immediate_or_cancel": True}
-        await self._pedir("POST", f"{TRADE}/orders", cuerpo=cuerpo)
+        self._aceptado(await self._pedir("POST", f"{TRADE}/orders", cuerpo=cuerpo))
 
+    @sin_sorpresas
     async def orden(self, cid: str) -> Ejecucion | None:
         try:
             r = await self._pedir("GET", f"{TRADE}/orders/by-external-id/{cid}")
@@ -216,6 +234,7 @@ class Ripio(MercadoRipio):
 
     # -- movimientos ----------------------------------------------------------------
 
+    @sin_sorpresas
     async def tarifa(self, moneda: str) -> Tarifa:
         previa = self._tarifas.get(moneda)
         if previa and time.monotonic() - previa[0] < 1800:
@@ -261,6 +280,7 @@ class Ripio(MercadoRipio):
                         return t
         return None
 
+    @sin_sorpresas
     async def cupo(self) -> Cupo:
         t = self._tipo(await self._pedir("GET", f"{WALLET}/transactions/limits/", {"rail": "bank", "transaction_type": "withdrawal"}))
         quedan = (t or {}).get("remaining") or {}
@@ -268,6 +288,7 @@ class Ripio(MercadoRipio):
         menor = lambda fin: min((float(v) for k, v in quedan.items() if k.endswith(fin) and v is not None), default=float("inf"))  # noqa: E731
         return Cupo(menor("_qty"), menor("_amount"))
 
+    @sin_sorpresas
     async def destino(self, moneda: str) -> str:
         if moneda != "USDT":
             raise Rechazo("El bot no envía pesos a Ripio")
@@ -276,11 +297,13 @@ class Ripio(MercadoRipio):
     async def retirar(self, cid: str, moneda: str, monto: float, destino: str) -> None:
         if moneda == "ARS":
             cuerpo = {"amount": f"{redondear(monto, 0.01):.2f}", "currency": "ARS", "gateway_data": {"bank_account": destino}, "source": "trade"}
-            await self._pedir("POST", f"{WALLET}/transactions/bank/withdrawal/", cuerpo=cuerpo)
+            r = await self._pedir("POST", f"{WALLET}/transactions/bank/withdrawal/", cuerpo=cuerpo)
         else:
             cuerpo = {"fee_included": True, "external_id": cid, "network": self.red, "amount": _numero(monto), "destination": destino, "currency_code": moneda}
-            await self._pedir("POST", f"{TRADE}/withdrawals", cuerpo=cuerpo)
+            r = await self._pedir("POST", f"{TRADE}/withdrawals", cuerpo=cuerpo)
+        self._aceptado(r)
 
+    @sin_sorpresas
     async def retiro(self, cid: str, moneda: str, monto: float, pedido: float) -> str | None:
         if moneda == "ARS":
             return await self._retiro_pesos(monto, pedido)

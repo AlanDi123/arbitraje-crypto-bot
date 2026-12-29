@@ -36,14 +36,12 @@ class Config:
     capital: float = 100.0
     margen: float = 0.002
     tope_ciclo: float = 500.0
-    ciclos_por_dia: int = 5
-    ciclos_por_mes: int = 30
     paciencia: float = 360.0  # minutos que espera un comprador en Ripio
-    espera_parcial: float = 30.0  # minutos desde la primera venta hasta mover lo ya vendido
+    espera_parcial: float = 120.0  # minutos desde la primera venta hasta mover lo ya vendido
     intervalo: float = 5.0
     tolerancia: float = 0.002  # cuánto más que la mejor punta acepta pagar al recomprar
     red: str = "BSC"
-    # comisiones y demoras: en modo real las comisiones se leen de las cuentas
+    # sólo para simular: en modo real las comisiones y los límites se leen de las cuentas
     comision: float = 0.001
     ripio_maker: float = 0.0025
     ripio_taker: float = 0.005
@@ -51,6 +49,9 @@ class Config:
     retiro_pesos: float = 0.0
     minutos_usdt: float = 6.0
     minutos_pesos: float = 5.0
+    retiros_por_dia: int = 5
+    retiros_por_mes: int = 30
+    pesos_por_ano: float = 3_000_000.0
     participacion: float = 0.3
     perdida_diaria: float = 0.03
     perdida_total: float = 0.10
@@ -118,10 +119,11 @@ class Config:
             capital=numero("INITIAL_CAPITAL_USDT", 100, 0.01, 1e9),
             margen=numero("MIN_PROFIT_PERCENT", 0.2, 0.01, 20) / 100,
             tope_ciclo=numero("MAX_POR_CICLO_USDT", 500, 1, 1e9),
-            ciclos_por_dia=int(numero("CICLOS_POR_DIA", 5, 1, 1000)),
-            ciclos_por_mes=int(numero("CICLOS_POR_MES", 30, 1, 30000)),
+            retiros_por_dia=int(numero("RETIROS_POR_DIA", 5, 1, 1000)),
+            retiros_por_mes=int(numero("RETIROS_POR_MES", 30, 1, 30000)),
+            pesos_por_ano=numero("RETIRO_ANUAL_PESOS", 3_000_000, 0, 1e12) or float("inf"),
             paciencia=numero("PACIENCIA_MINUTOS", 360, 5, 10080),
-            espera_parcial=numero("ESPERA_PARCIAL_MINUTOS", 30, 0, 10080),
+            espera_parcial=numero("ESPERA_PARCIAL_MINUTOS", 120, 0, 10080),
             intervalo=numero("INTERVALO_SEGUNDOS", 5, 3, 300),
             tolerancia=numero("TOLERANCIA_COMPRA_PERCENT", 0.2, 0.01, 5) / 100,
             red=red,

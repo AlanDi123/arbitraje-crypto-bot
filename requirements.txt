@@ -1,5 +1,6 @@
-# Conexión con Binance (versión exacta: es la que manda las órdenes)
+# Conexión con Binance (versión exacta: es la que manda órdenes y retiros)
 ccxt==4.5.99
+# Conexión con Ripio
 aiohttp>=3.10,<4
 
 # Panel, configuración, noticias y backtest

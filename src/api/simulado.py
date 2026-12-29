@@ -14,7 +14,7 @@ import time
 
 from ..arbitrage.model import COMPRA, VENTA, Ejecucion, Libro, Operacion, Tarifa
 from ..utils.config import Config
-from .plaza import EN_CURSO, HECHO, Plaza, Rechazo
+from .plaza import EN_CURSO, HECHO, Cupo, Plaza, Rechazo
 
 # mínimos de retiro publicados al 29/12/2026: 5 USDT en los dos exchanges y 500 pesos en Ripio
 MINIMOS = {"USDT": 5.0, "ARS": 500.0}
@@ -26,15 +26,28 @@ def simular_cuentas(cfg: Config, mercados: list[Plaza], banco: dict) -> list["Pl
         "ARS": Tarifa(proporcion=cfg.retiro_pesos, minimo=MINIMOS["ARS"]),
     }
     demoras = {"USDT": cfg.minutos_usdt * 60, "ARS": cfg.minutos_pesos * 60}
-    return [PlazaSimulada(m, banco, tarifas, demoras, cfg.participacion) for m in mercados]
+    limites = {1: cfg.retiros_por_dia, 30: cfg.retiros_por_mes}
+    return [PlazaSimulada(m, banco, tarifas, demoras, cfg.participacion, limites, cfg.pesos_por_ano) for m in mercados]
 
 
 class PlazaSimulada(Plaza):
     """Usa los datos públicos de `mercado` y guarda todo en `banco`, que va al disco."""
 
-    def __init__(self, mercado: Plaza, banco: dict, tarifas: dict[str, Tarifa], demoras: dict[str, float], participacion: float):
+    def __init__(
+        self,
+        mercado: Plaza,
+        banco: dict,
+        tarifas: dict[str, Tarifa],
+        demoras: dict[str, float],
+        participacion: float,
+        limites: dict[int, int],
+        pesos_por_ano: float,
+    ):
         self.m, self.nombre = mercado, mercado.nombre
         self.tarifas, self.demoras, self.participacion = tarifas, demoras, participacion
+        self.limites = limites  # días → retiros de pesos permitidos
+        self.pesos_por_ano = pesos_por_ano
+        self.salidas: list[list[float]] = banco.setdefault("salidas", [])  # hora y monto de cada retiro de pesos
         for clave in ("cuentas", "ordenes", "viajes"):
             banco.setdefault(clave, {})
         self.cuenta: dict[str, float] = banco["cuentas"].setdefault(self.nombre, {})
@@ -130,12 +143,22 @@ class PlazaSimulada(Plaza):
         t = self.tarifas[moneda]
         if not t.minimo <= monto <= self.cuenta.get(moneda, 0.0) + 1e-6:
             raise Rechazo(f"{self.nombre}: no se pueden retirar {monto:.2f} {moneda}")
+        if moneda == "ARS":
+            cupo = await self.cupo()
+            if cupo.envios < 1 or cupo.pesos < monto:
+                raise Rechazo(f"{self.nombre}: límite de retiros de pesos")
+            self.salidas.append([self.ahora(), monto])
         self._mover(moneda, -monto)
         self.viajes[cid] = {"a": destino, "moneda": moneda, "neto": t.neto(monto), "llega": self.ahora() + self.demoras[moneda], "llego": False}
 
     async def retiro(self, cid: str, moneda: str, monto: float, pedido: float) -> str | None:
         v = self.viajes.get(cid)
         return None if not v else HECHO if self.ahora() >= v["llega"] else EN_CURSO
+
+    async def cupo(self) -> Cupo:
+        self.salidas[:] = [s for s in self.salidas if s[0] > self.ahora() - 365 * 86400]
+        envios = min(n - sum(t > self.ahora() - dias * 86400 for t, _ in self.salidas) for dias, n in self.limites.items())
+        return Cupo(envios, self.pesos_por_ano - sum(monto for _, monto in self.salidas))
 
     def olvidar_lo_terminado(self) -> None:
         """Entre ciclos, para que el archivo de estado no crezca."""

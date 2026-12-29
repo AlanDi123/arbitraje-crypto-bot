@@ -73,7 +73,7 @@ detener() {
         sleep 1
     done
     echo "Sigue cerrándose después de 60 s. No lo fuerzo: podrían quedar órdenes abiertas."
-    echo "Mire $LOG y sus órdenes abiertas en Binance."
+    echo "Mire $LOG y sus órdenes abiertas en Ripio."
     return 1
 }
 

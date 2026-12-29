@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import wraps
 
 from ..arbitrage.model import Ejecucion, Libro, Operacion, Reglas, Tarifa
 
@@ -19,6 +20,19 @@ class SinConexion(RuntimeError):
 
 class Rechazo(RuntimeError):
     """El exchange contestó que no. No pasó nada."""
+
+
+def sin_sorpresas(f):
+    """Una respuesta incompleta o con otro formato no dice qué pasó: se vuelve a preguntar."""
+
+    @wraps(f)
+    async def envuelta(self, *a, **k):
+        try:
+            return await f(self, *a, **k)
+        except (LookupError, TypeError, ValueError, AttributeError) as e:
+            raise SinConexion(f"Respuesta inesperada de {self.nombre.title()} en {f.__name__}: {type(e).__name__} {str(e)[:100]}") from e
+
+    return envuelta
 
 
 @dataclass(frozen=True)

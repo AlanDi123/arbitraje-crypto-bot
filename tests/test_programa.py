@@ -132,6 +132,9 @@ def test_real_exige_claves_confirmacion_permisos_y_fondos(mundo, monkeypatch):
     mundo.binance.permisos["ipRestrict"] = False
     assert programa.main(["--real", "--sin-panel"]) == 2
     assert "limítela a su IP" in texto()
+    mundo.binance.permisos["ipRestrict"], mundo.binance.pais = True, "AE"
+    assert programa.main(["--real", "--sin-panel"]) == 2
+    assert "formulario en cada retiro" in texto()
     assert not mundo.envios
 
 

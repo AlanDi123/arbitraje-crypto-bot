@@ -9,7 +9,7 @@ import ccxt.async_support as ccxt
 
 from ..arbitrage.model import COMPRA, PAR, Ejecucion, Libro, Operacion, Reglas, Tarifa, redondear
 from ..utils.logger import obtener
-from .plaza import EN_CURSO, HECHO, RECHAZADO, Plaza, Rechazo, SinConexion
+from .plaza import EN_CURSO, HECHO, RECHAZADO, Plaza, Rechazo, SinConexion, sin_sorpresas
 
 # Sitio oficial de Binance sólo para datos de mercado: no opera ni necesita clave
 DATOS_PUBLICOS = "https://data-api.binance.vision/api/v3"
@@ -41,6 +41,7 @@ def crear_binance(api_key: str = "", api_secret: str = ""):
 def _traducir(f):
     """Los errores de ccxt, en los dos que distingue el motor."""
 
+    @sin_sorpresas
     @wraps(f)
     async def envuelta(*a, **k):
         try:
@@ -51,6 +52,11 @@ def _traducir(f):
             raise Rechazo(f"Binance: {type(e).__name__}: {str(e)[:200]}") from e
 
     return envuelta
+
+
+def _id_retiro(cid: str) -> str:
+    """Sólo letras y números: Binance no documenta qué otros caracteres acepta en un retiro."""
+    return cid.replace("-", "")
 
 
 class MercadoBinance(Plaza):
@@ -125,7 +131,14 @@ class Binance(MercadoBinance):
     async def permisos(self) -> dict[str, bool]:
         d = await self.x.sapiGetAccountApiRestrictions()
         si = lambda k: str(d.get(k)).lower() == "true"  # noqa: E731
-        return {"spot": si("enableSpotAndMarginTrading"), "retiros": si("enableWithdrawals"), "ip": si("ipRestrict")}
+        # en algunos países Binance exige un formulario por cada retiro y rechaza el retiro común
+        pais = (await self.x.request("localentity/questionnaire-requirements", ["sapi"], "GET")).get("questionnaireCountryCode")
+        return {
+            "spot": si("enableSpotAndMarginTrading"),
+            "retiros": si("enableWithdrawals"),
+            "ip": si("ipRestrict"),
+            "sin_formulario": pais in (None, "", "NIL"),
+        }
 
     @_traducir
     async def saldo(self, moneda: str) -> float:
@@ -137,7 +150,9 @@ class Binance(MercadoBinance):
     async def ordenar(self, cid: str, lado: str, cantidad: float, precio: float, pasiva: bool) -> None:
         params = {"newClientOrderId": cid}
         params |= {"postOnly": True} if pasiva else {"timeInForce": "IOC"}
-        await self.x.create_order(PAR, "limit", lado, cantidad, precio, params)
+        r = await self.x.create_order(PAR, "limit", lado, cantidad, precio, params)
+        if not r.get("id"):
+            raise SinConexion("Binance contestó sin número de orden")
 
     @_traducir
     async def orden(self, cid: str) -> Ejecucion | None:
@@ -207,13 +222,22 @@ class Binance(MercadoBinance):
     async def retirar(self, cid: str, moneda: str, monto: float, destino: str) -> None:
         t = await self.tarifa(moneda)
         r = await self.x.sapiPostCapitalWithdrawApply(
-            {"coin": moneda, "network": self.red, "address": destino, "amount": f"{redondear(monto, t.paso):f}", "withdrawOrderId": cid}
+            {
+                "coin": moneda,
+                "network": self.red,
+                "address": destino,
+                "amount": f"{redondear(monto, t.paso):f}",
+                "withdrawOrderId": _id_retiro(cid),
+                "walletType": 0,  # Spot. Si no se indica, Binance usa la billetera elegida en su página
+            }
         )
-        obtener().info("Binance aceptó el retiro %s", r.get("id"))
+        if not r.get("id"):
+            raise SinConexion("Binance contestó sin número de retiro")
+        obtener().info("Binance aceptó el retiro %s", r["id"])
 
     @_traducir
     async def retiro(self, cid: str, moneda: str, monto: float, pedido: float) -> str | None:
-        filas = await self.x.sapiGetCapitalWithdrawHistory({"coin": moneda, "withdrawOrderId": cid})
+        filas = await self.x.sapiGetCapitalWithdrawHistory({"coin": moneda, "withdrawOrderId": _id_retiro(cid)})
         if not filas:
             return None
         # 0 correo enviado, 1 cancelado, 2 espera aprobación, 3 rechazado, 4 procesando, 5 falló, 6 completado

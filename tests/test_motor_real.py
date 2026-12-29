@@ -193,7 +193,7 @@ async def test_venta_en_partes_manda_primero_lo_vendido(p):
     assert p.motor.e.ciclos == 1 and p.motor.e.ganancia > 0.2
 
 
-@pytest.mark.parametrize("cuando", ["antes", "despues"])
+@pytest.mark.parametrize("cuando", ["antes", "despues", "basura"])
 @pytest.mark.parametrize(
     "exchange, metodo, ruta",
     [
@@ -205,6 +205,11 @@ async def test_venta_en_partes_manda_primero_lo_vendido(p):
         ("ripio", "GET", "/wallet/transactions/"),
         ("binance", "POST", "order"),
         ("binance", "GET", "myTrades"),
+        ("binance", "GET", "depth"),
+        ("binance", "GET", "account"),
+        ("ripio", "GET", "level-2"),
+        ("ripio", "GET", "/public/trades"),
+        ("ripio", "GET", "/user/balances"),
     ],
 )
 async def test_un_corte_en_cualquier_pedido_no_repite_ni_pierde_nada(p, exchange, metodo, ruta, cuando):
@@ -224,7 +229,7 @@ async def test_un_corte_en_cualquier_pedido_no_repite_ni_pierde_nada(p, exchange
     assert len(p.m.ripio.pesos) == 1 and len([v for v in p.m.envios if v["de"] == "binance"]) <= 2
 
 
-@pytest.mark.parametrize("cuando", ["antes", "despues"])
+@pytest.mark.parametrize("cuando", ["antes", "despues", "basura"])
 @pytest.mark.parametrize("ruta", ["cancel-by-external-id", "/trade/withdrawals"])
 async def test_un_corte_al_volver_sin_vender(p, ruta, cuando):
     await p.a_vender()
@@ -354,12 +359,7 @@ async def test_sin_cupo_de_retiros_no_empieza(p):
     p.premio()
     await p.paso()
     assert p.motor.en_casa() and "permitidos" in p.motor.haciendo
-    p.m.ripio.quedan = 5
-    p.motor.e.cierres = [p.m.t - 100] * p.cfg.ciclos_por_dia
-    await p.paso()
-    assert p.motor.en_casa()
-    p.m.t += 90_000
-    p.premio()
+    p.m.ripio.quedan = 1
     await p.paso()
     assert p.motor.e.envio
 
@@ -375,6 +375,18 @@ async def test_si_el_limite_de_pesos_es_bajo_achica_el_ciclo(p):
     p.premio()
     await p.paso()
     assert p.motor.en_casa() and "permitidos" in p.motor.haciendo
+
+
+async def test_operacion_recien_hecha_todavia_incompleta(p):
+    """Visto en Ripio el 29/12/2026: por unos segundos publica operaciones sin `taker_side`."""
+    p.premio()
+    p.m.ripio.publicar(1720, 5)
+    ultima = p.m.ripio.publicas[-1]
+    del ultima["taker_side"]
+    ops = await p.m.ripio.operaciones(0)
+    assert len(ops) == len(p.m.ripio.publicas) - 1
+    ultima["taker_side"] = "buy"
+    assert len(await p.m.ripio.operaciones(0)) == len(ops) + 1
 
 
 async def test_no_abusa_de_la_consulta_de_retiros(p):
@@ -440,9 +452,8 @@ async def test_azar(cfg, sin_esperas, semilla):
     azar = random.Random(semilla)
     p = await Prueba(cfg, capital=60.0, usdt=60.0).iniciar()
     p.m.ripio.quedan = p.m.ripio.quedan_pesos = 10**12
-    cfg.ciclos_por_dia = cfg.ciclos_por_mes = 10**6
     cfg.perdida_diaria = cfg.perdida_total = 1.0
-    p.m.fallas.append(lambda e, m, r: azar.choice(["antes", "despues"]) if azar.random() < 0.06 else None)
+    p.m.fallas.append(lambda e, m, r: azar.choice(["antes", "despues", "basura"]) if azar.random() < 0.06 else None)
     for n in range(400):
         await p.paso(segundos=azar.choice([5, 60, 900]), tolerar=True)
         base = round(1700.5 * azar.uniform(0.999, 1.001), 1)

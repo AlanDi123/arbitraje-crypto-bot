@@ -1,6 +1,5 @@
-> **⚠️ Guía de la versión anterior.** El mínimo de 333 USDT era para mover USDT entre
-> plataformas. El bot actual trabaja sólo dentro de Binance y no paga retiros: vea
-> [capital mínimo](README.md#capital-mínimo). Los precios, comisiones y límites de abajo no están verificados.
+> **⚠️ Guía de la versión anterior.** El mínimo de 333 USDT salía de pagar 2 USDT por envío. El bot
+> actual usa BSC, que cuesta 0,01 USDT: vea [capital mínimo](README.md#capital-mínimo). Los precios, comisiones y límites de abajo no están verificados.
 
 # 📈 GUÍA PARA ACUMULAR 333-1000 USDT Y EMPEZAR A OPERAR
 

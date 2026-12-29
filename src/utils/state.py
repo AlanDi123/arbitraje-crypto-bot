@@ -29,7 +29,6 @@ class Estado:
     intentos: int = 0  # viajes que volvieron sin vender
     ganancia: float = 0.0
     volumen: float = 0.0
-    cierres: list[float] = field(default_factory=list)  # hora de los últimos envíos de pesos
     dia: str = ""
     capital_dia: float = 0.0
     detenido: str = ""  # motivo de una parada definitiva; se limpia con --reanudar

@@ -32,6 +32,11 @@ REGLAS = {
 }
 
 
+# Días en los que Binance no dejó retirar USDT, en UTC: nadie habría podido empezar un ciclo.
+# Del robo del 29/10/2026 hasta que reabrió los retiros de USDT, el 1/11.
+SIN_RETIROS = (("2026-10-29", "2026-11-02"),)
+
+
 @dataclass(frozen=True)
 class Escenario:
     nombre: str
@@ -143,7 +148,11 @@ def candidatos(p: _Pasado, cfg: Config) -> np.ndarray:
         ok = k >= 3
         maximo = np.max([d.precio[indices[k[ok] - j]] for j in (1, 2, 3)], axis=0)
         mejor[ok] = np.maximum(mejor[ok], maximo * (1 - comision) * neto[ok])
-    return minutos[mejor - 1 >= cfg.margen]
+    sirve = mejor - 1 >= cfg.margen
+    for desde, hasta in SIN_RETIROS:
+        a, b = (np.datetime64(x, "s").astype(int) for x in (desde, hasta))
+        sirve &= (minutos < a) | (minutos >= b)
+    return minutos[sirve]
 
 
 async def _correr(datos: Datos, cfg: Config) -> Resultado:

@@ -98,6 +98,7 @@ class BinanceFalso(ccxt.binance):
         self.pedidos: list[tuple[str, str, dict]] = []
         self.permisos = {"enableSpotAndMarginTrading": True, "enableWithdrawals": True, "ipRestrict": True}
         self.rechazo_retiro = None
+        self.pais = "NIL"
 
     async def fetch(self, url, method="GET", headers=None, body=None):
         u = urlparse(url)
@@ -112,6 +113,8 @@ class BinanceFalso(ccxt.binance):
         respuesta = self._atender(method, ruta, p)
         if falla == "despues":
             raise ccxt.RequestTimeout("corte después de llegar")
+        if falla == "basura":
+            return {}
         texto = json.dumps(respuesta)
         codigo = 400 if isinstance(respuesta, dict) and "code" in respuesta else 200
         self.handle_errors(codigo, "", url, method, {}, texto, json.loads(texto), headers, body)
@@ -136,6 +139,8 @@ class BinanceFalso(ccxt.binance):
                     "discount": {"enabledForAccount": self.con_bnb, "enabledForSymbol": True, "discountAsset": "BNB", "discount": "0.75"}}  # fmt: skip
         if ruta == "account/apiRestrictions":
             return self.permisos
+        if ruta == "localentity/questionnaire-requirements":
+            return {"questionnaireCountryCode": self.pais}
         if ruta == "order" and metodo == "POST":
             return self._crear(p)
         if ruta == "order":
@@ -197,6 +202,7 @@ class BinanceFalso(ccxt.binance):
             return self.rechazo_retiro
         monto = float(p["amount"])
         assert p["address"] == DIR_RIPIO and p["network"] == "BSC" and p["coin"] == "USDT"
+        assert p["walletType"] == "0" and p["withdrawOrderId"].isalnum()
         assert all(c != p["withdrawOrderId"] for c, _ in self.retiros), "retiro repetido"
         if monto < 5 or monto > self.cuenta["USDT"] + 1e-9:
             return {"code": -4026, "msg": "User has insufficient balance"}
@@ -241,6 +247,8 @@ class RipioFalso(Ripio):
         r = self._atender(metodo, ruta, datos)
         if falla == "despues":
             raise aiohttp.ServerDisconnectedError()
+        if falla == "basura":
+            return 200, json.dumps({"data": {"otra": "cosa"}})
         if isinstance(r, tuple):
             return r[0], json.dumps({"error_code": r[1], "message": "rechazado", "data": None})
         return 200, json.dumps({"error_code": None, "message": None, "data": r})
@@ -355,7 +363,7 @@ class RipioFalso(Ripio):
             return 400, 40031
         self.cuenta.mover("USDT", -monto)
         self.usdt.append((p["external_id"], self.mundo.salir("ripio", "USDT", monto - 0.02, DIR_BINANCE, monto=monto)))
-        return {}
+        return {"id": "interno"}
 
     def _retirar_pesos(self, p):
         monto = float(p["amount"])
@@ -366,7 +374,7 @@ class RipioFalso(Ripio):
         self.cuenta.mover("ARS", -monto)
         neto = monto * (1 - float(self.comision_pesos) / 100)
         self.pesos.append(self.mundo.salir("ripio", "ARS", neto, p["gateway_data"]["bank_account"], monto=monto, t=self.mundo.t))
-        return {}
+        return {"id": 12345, "status": "PEN"}
 
     # -- lo que hacen los demás participantes ------------------------------------------
 

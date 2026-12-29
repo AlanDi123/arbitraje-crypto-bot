@@ -6,7 +6,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from src.api.plaza import EN_CURSO, HECHO, Plaza, Rechazo
+from src.api.plaza import EN_CURSO, HECHO, Cupo, Plaza, Rechazo
 from src.api.simulado import simular_cuentas
 from src.arbitrage.backtester import ESCENARIOS, REGLAS, simular
 from src.arbitrage.historical import Datos, armar
@@ -134,6 +134,31 @@ async def test_simulado_los_envios_tardan_y_pagan(cuentas):
     assert not casa.viajes
 
 
+@pytest.mark.asyncio
+async def test_simulado_limita_los_retiros_de_pesos(cuentas):
+    casa, alla, _ = cuentas
+    alla.cuenta["ARS"] = 1e6
+    for n in range(5):
+        assert (await alla.cupo()).envios == 5 - n
+        await alla.retirar(f"v{n}", "ARS", 1000, "binance")
+    with pytest.raises(Rechazo, match="límite"):
+        await alla.retirar("de más", "ARS", 1000, "binance")
+    casa.reloj += 86_401
+    assert (await alla.cupo()) == Cupo(5, 3_000_000 - 5_000)
+    alla.cuenta["ARS"] = 4e6
+    with pytest.raises(Rechazo, match="límite"):
+        await alla.retirar("de más", "ARS", 2_996_000, "binance")
+    casa.reloj += 365 * 86_400
+    assert (await alla.cupo()).pesos == 3_000_000
+
+
+def test_backtest_respeta_el_tope_anual_de_pesos(cfg):
+    datos = inventado(range(10, 20), dias=6)
+    r = simular(datos, replace(cfg, pesos_por_ano=1_000_000), 100, ESCENARIOS[1])
+    vendido = sum(c["vendido_usdt"] * c["precio_venta"] for c in r.ciclos)
+    assert 0.8e6 < vendido <= 1e6 and r.final > 100, "se detiene con todo de vuelta en Binance"
+
+
 # -- backtest --------------------------------------------------------------------------
 
 
@@ -156,10 +181,10 @@ def test_backtest_sin_diferencias_no_opera(cfg):
 def test_backtest_aprovecha_la_diferencia_y_respeta_el_cupo(cfg):
     datos = inventado(range(10, 20))
     r = simular(datos, cfg, 100, ESCENARIOS[1])
-    assert len(r.ciclos) == cfg.ciclos_por_dia
+    assert len(r.ciclos) == cfg.retiros_por_dia
     assert all(0.2 < c["ganancia_pct"] < 0.7 for c in r.ciclos), "1 % de diferencia menos 0,35 % de comisiones"
     assert r.ganancia == pytest.approx(sum(c["ganancia_usdt"] for c in r.ciclos), abs=0.01)
-    assert len(simular(datos, replace(cfg, ciclos_por_dia=99, ciclos_por_mes=99), 100, ESCENARIOS[1]).ciclos) > 8
+    assert len(simular(datos, replace(cfg, retiros_por_dia=99, retiros_por_mes=99, pesos_por_ano=1e12), 100, ESCENARIOS[1]).ciclos) > 8
 
 
 def test_backtest_si_binance_sube_en_el_viaje_se_pierde(cfg):
@@ -170,6 +195,14 @@ def test_backtest_si_binance_sube_en_el_viaje_se_pierde(cfg):
     d.alto[minuto - 4 :] *= 1.02
     r = simular(d, cfg, 100, ESCENARIOS[1])
     assert r.ciclos[0]["ganancia_usdt"] < -1
+
+
+def test_backtest_no_opera_cuando_binance_no_dejaba_retirar(cfg, monkeypatch):
+    d = inventado([*range(10, 20), *range(82, 92)])  # el primer día y el cuarto
+    dia = lambda n: str(np.datetime64(d.inicio + n * 86400, "s"))[:10]  # noqa: E731
+    monkeypatch.setattr("src.arbitrage.backtester.SIN_RETIROS", ((dia(0), dia(3)),))
+    ciclos = simular(d, cfg, 100, ESCENARIOS[1]).ciclos
+    assert ciclos and all(c["inicio"][:10] == dia(3) for c in ciclos)
 
 
 def test_backtest_capital_minimo(cfg):

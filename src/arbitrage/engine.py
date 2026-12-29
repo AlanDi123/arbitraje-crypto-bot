@@ -18,7 +18,7 @@ import uuid
 from datetime import datetime, timezone
 from statistics import median
 
-from ..api.plaza import EN_CURSO, HECHO, RECHAZADO, VENTANA, Cupo, Plaza, Rechazo, SinConexion
+from ..api.plaza import EN_CURSO, HECHO, RECHAZADO, VENTANA, Plaza, Rechazo, SinConexion
 from ..utils.config import Config
 from ..utils.logger import obtener
 from ..utils.state import Almacen, Estado
@@ -223,7 +223,7 @@ class Motor:
         if self.decision.accion != OPERAR or self.oportunidad < self.cfg.margen:
             return
         # lo que se venda tiene que poder salir de Ripio: si el límite es bajo, el ciclo se achica
-        cupo, por_envio = await self._cupo(), (await self.alla.tarifa("ARS")).maximo
+        cupo, por_envio = await self.alla.cupo(), (await self.alla.tarifa("ARS")).maximo
         monto = min(monto, min(cupo.pesos, cupo.envios * por_envio) / (self.libros[CASA].asks[0][0] * 1.05))
         if cupo.envios < 1 or monto < minimo:
             self.haciendo = "Esperando en Binance: ya se usaron los retiros de pesos permitidos"
@@ -236,17 +236,6 @@ class Motor:
         except Rechazo:
             self.e.ciclo = None  # no salió nada
             raise
-
-    async def _cupo(self) -> Cupo:
-        """Lo que permite Ripio y lo que permite la configuración, lo que sea menor."""
-        ahora = self.ahora()
-        self.e.cierres = [t for t in self.e.cierres if t > ahora - 30 * 86400]
-        hoy = sum(t > ahora - 86400 for t in self.e.cierres)
-        propios = min(self.cfg.ciclos_por_dia - hoy, self.cfg.ciclos_por_mes - len(self.e.cierres))
-        if propios < 1:
-            return Cupo(0, 0)
-        cupo = await self.alla.cupo()
-        return Cupo(min(propios, cupo.envios), cupo.pesos)
 
     # -- 3) en Ripio: vender ------------------------------------------------------
 
@@ -308,7 +297,7 @@ class Motor:
         if self.decision.accion == VOLVER:
             return True
         # mandar una parte gasta un retiro: tiene que quedar otro para el resto
-        return self.ahora() - c["primera_venta"] > self.cfg.espera_parcial * 60 and (await self._cupo()).envios >= 2
+        return self.ahora() - c["primera_venta"] > self.cfg.espera_parcial * 60 and (await self.alla.cupo()).envios >= 2
 
     # -- órdenes ------------------------------------------------------------------
 
@@ -420,8 +409,6 @@ class Motor:
         if self.e.ciclo:
             costo = v["monto"] - v["neto"]
             self.e.ciclo["comisiones"] += costo if v["moneda"] == "USDT" else costo / self.libros[CASA].asks[0][0]
-        if v["moneda"] == "ARS":
-            self.e.cierres.append(self.ahora())
         self.guardar()
 
     async def _seguir_envio(self) -> None:

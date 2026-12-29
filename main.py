@@ -71,7 +71,8 @@ def hacer_backtest(cfg: Config, capital: float | None, ver_ciclos: bool) -> None
         resultados.setdefault(c, {})[e.nombre] = r
     consola.print(
         f"Margen mínimo {cfg.margen:.2%}. Comisiones: Ripio {cfg.ripio_maker:.2%}, Binance {cfg.comision:.2%}, retiro de USDT {cfg.retiro_usdt:g}, "
-        f"retiro de pesos {cfg.retiro_pesos:.2%}. Hasta {cfg.ciclos_por_dia} retiros de pesos por día y {cfg.ciclos_por_mes} por mes."
+        f"retiro de pesos {cfg.retiro_pesos:.2%}. Límites de Ripio: {cfg.retiros_por_dia} retiros de pesos por día, {cfg.retiros_por_mes} por mes "
+        + (f"y {cfg.pesos_por_ano:,.0f} pesos por año." if cfg.pesos_por_ano < float("inf") else "y sin tope anual.")
     )
     tabla_capitales(resultados, consola)
     if capital:
@@ -253,7 +254,9 @@ async def revisar_permisos(binance) -> int:
         consola.print(f"[red]✘[/red] La clave de Binance no permite {f}: actívelo en Binance → Gestión de API")
     if not p["ip"]:
         consola.print("[red]✘[/red] La clave de Binance puede retirar desde cualquier lugar: limítela a su IP antes de usarla")
-    return len(faltan) + (not p["ip"])
+    if not p["sin_formulario"]:
+        consola.print("[red]✘[/red] Binance exige a su cuenta un formulario en cada retiro (travel rule): el bot no puede retirar")
+    return len(faltan) + (not p["ip"]) + (not p["sin_formulario"])
 
 
 def confirmar_real(cfg: Config) -> bool:

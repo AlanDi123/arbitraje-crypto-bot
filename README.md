@@ -1,18 +1,23 @@
-# Bot de arbitraje en pesos argentinos (Binance)
+# Bot de arbitraje de USDT entre Binance y Ripio
 
-Mantiene una orden de compra de ETH en pesos por debajo del precio justo. Cuando alguien
-apurado se la vende, el bot deshace la posición en segundos en los dos pares con mucha
-liquidez y se queda con la diferencia. Todo ocurre **dentro de Binance**: no hay retiros,
-transferencias ni otra plataforma.
+Cuando el USDT vale más en Ripio que en Binance, el bot lo vende allá y lo vuelve a comprar más
+barato en Binance. Sólo toca USDT y pesos. Entre ciclos, todo el dinero queda en USDT en Binance.
 
 ```
-ARS ──compra barata──▶ ETH ──venta inmediata──▶ USDT ──venta inmediata──▶ ARS
-      (ETH/ARS, el bot espera)      (ETH/USDT)              (USDT/ARS)
+Binance                          Ripio                         Binance
+USDT ──retiro por BSC──▶ vende USDT por pesos ──retiro a su CVU──▶ recompra USDT y espera
+      0,01 USDT                 0,25 %                 0 %*              0,10 %
 ```
 
-**Por defecto simula**: usa precios reales de Binance y dinero ficticio, sin claves.
+Antes de mover un peso calcula lo que queda **después de todas las comisiones**, y sólo empieza si
+es 0,2 % o más. Si la diferencia desaparece en el camino, trae los USDT de vuelta.
 
-> No es consejo financiero. Puede perder dinero. Lea [Riesgos](#riesgos) antes del modo real.
+**Por defecto simula**: usa precios reales y dinero ficticio, sin claves.
+
+> No es consejo financiero. Puede perder dinero. Lea [Cuánto puede ganar](#cuánto-puede-ganar) y
+> [Riesgos](#riesgos) antes del modo real.
+
+\* Lo que publica Ripio. En modo real, el bot lee las comisiones y los límites de su cuenta.
 
 ## Instalación
 
@@ -32,95 +37,111 @@ cp .env.example .env              # si ya tenía un .env, cópielo de nuevo: cam
 | `python main.py` | Simula en vivo, con panel |
 | `python main.py --backtest` | Ganancia histórica según el capital |
 | `python main.py --backtest --capital 100 --ciclos` | Detalle de cada ciclo, también en CSV |
-| `python main.py --verificar` | Revisa conexión, clave, comisiones y mínimos |
+| `python main.py --verificar` | Revisa claves, permisos, comisiones y límites, sin mover dinero |
 | `python main.py --real` | Opera con dinero real (pide confirmación) |
 | `python main.py --resumen` | Lo ganado hasta ahora |
-| `python main.py --liquidar` | Retira las órdenes y pasa todo a USDT |
-| `python main.py --reanudar` | Vuelve a habilitar el bot después de una parada por pérdida |
+| `python main.py --liquidar` | Cancela las ventas, trae todo a Binance y termina |
+| `python main.py --reanudar` | Vuelve a habilitar el bot después de una parada definitiva |
 | `python main.py --reiniciar` | Archiva lo anterior y empieza de cero |
 | `python main.py --comparar` | Compara USDT/ARS entre plataformas argentinas (sólo informa) |
-| `python main.py --actualizar-datos 90` | Descarga datos nuevos para el backtest |
+| `python main.py --actualizar-datos 30` | Agrega datos recientes al backtest |
 | `./run_bot.sh --daemon` | Lo deja encendido en segundo plano y lo reinicia si falla |
-| `./run_bot.sh --stop` | Lo detiene y retira las órdenes |
+| `./run_bot.sh --status`, `./run_bot.sh --stop` | Estado y apagado |
 
 Agregue `--real` a `--resumen`, `--liquidar`, `--reanudar` o `--reiniciar` para que actúen sobre la
 cuenta real; sin eso, actúan sobre la simulación.
 
-Para frenar todo sin tocar el proceso, cree el archivo `data/PARAR`: el bot retira las órdenes
-y pasa a USDT. Al borrarlo, sigue.
+Para frenar todo sin tocar el proceso, cree el archivo `data/PARAR`: el bot trae todo a Binance y
+espera. Al borrarlo, sigue.
 
 ### Pasar a dinero real
 
-1. Déjelo simulando al menos dos semanas y mire `--resumen`.
-2. Cree una clave de API en Binance con lectura y Spot. **No habilite retiros** y limítela a su IP.
-3. Póngala en `.env` y ejecute `python main.py --verificar`.
-4. Tenga en Spot los USDT de `INITIAL_CAPITAL_USDT`. El bot compra los pesos solo.
-5. `python main.py --real`. En segundo plano: `CONFIRMAR_REAL=SI ./run_bot.sh --daemon --real`.
+1. Déjelo simulando al menos un mes y mire `--resumen`.
+2. **Binance:** cree una clave con lectura, Spot y retiros, **limitada a su IP**. Con permiso de
+   retiros y sin ese límite, quien robe la clave puede vaciar la cuenta. El bot no arranca sin él.
+   Elija la billetera Spot como destino de sus depósitos.
+3. **Ripio:** cree la clave en app.ripio.com → Perfil → API, con permiso para operar y retirar.
+4. Copie en `.env` las claves y su CVU de Binance (Depositar → ARS → Transferencia).
+5. Ejecute `python main.py --verificar`. Muestra sus comisiones, **sus límites de retiro de pesos** y
+   las tres direcciones que debe autorizar para retirar.
+6. Haga el primer ciclo chico: `python main.py --real --capital 15`. Sirve para confirmar lo que
+   figura en [Sin comprobar](#sin-comprobar-con-una-cuenta-real).
+7. En segundo plano: `CONFIRMAR_REAL=SI ./run_bot.sh --daemon --real`.
 
 ## Cuánto puede ganar
 
-Simulación sobre 270 días de operaciones reales de Binance (3 de abril a 28 de diciembre de
-2026), reinvirtiendo lo ganado. USDT **netos por mes**, descontados comisiones, deslizamiento,
-mínimos de orden y devaluación del peso:
+Simulación con las operaciones reales de los dos exchanges en 108 días (12 de septiembre a 28 de
+diciembre de 2026), con el mismo motor que opera de verdad. USDT **netos por mes**:
 
-| Capital | Pesimista | Central | Optimista | Ganancia media por ciclo* |
-|--:|--:|--:|--:|--:|
-| 5 | no alcanza | no alcanza | no alcanza | |
-| 7 | +0,6 | +2,9 | +11,3 | +0,13 |
-| 10 | +1,6 | +3,7 | +13,7 | +0,17 |
-| 25 | +3,0 | +6,8 | +20,5 | +0,31 |
-| 50 | +4,6 | +9,5 | +26,1 | +0,45 |
-| **100** | **+6,1** | **+12,0** | **+31,7** | **+0,61** |
-| 250 | +7,5 | +14,8 | +37,3 | +0,79 |
-| 500 o más | +7,5 | +14,8 | +37,3 | +0,79 |
+| Capital | Pesimista | Central | Optimista | Por ciclo | Central, si Ripio le quita el tope anual |
+|--:|--:|--:|--:|--:|--:|
+| 5 | no alcanza | no alcanza | no alcanza | | no alcanza |
+| 10 | −0,04 | +0,09 | +0,22 | +0,03 | +0,09 |
+| 25 | +0,09 | +0,46 | +0,51 | +0,09 | +0,46 |
+| 50 | +0,31 | +0,84 | +1,30 | +0,17 | +0,84 |
+| **100** | **+0,62** | **+1,71** | **+1,88** | **+0,36** | **+1,95** |
+| 250 | +1,07 | +2,49 | +1,78 | +0,92 | +4,50 |
+| 500 o más | +1,26 | +1,79 | +1,80 | +1,11 | +6,32 |
 
-\* Escenario Central, antes de la devaluación. Reproducible con `python main.py --backtest`.
-Pesimista es un promedio de seis corridas; el comando muestra una sola y puede variar unas décimas.
+«Por ciclo» es del escenario Central. Los escenarios cambian qué parte de cada compra ajena le toca
+al bot (10, 30 o 60 %) y cuánto tardan los envíos. Se reproduce con `python main.py --backtest`.
 
-- **Pesimista:** otro bot se lleva la mitad de las oportunidades y la reacción tarda 3 segundos.
-- **Central:** se llega a todas, pero cobrando sólo el margen mínimo.
-- **Optimista:** se cobra casi todo el descuento. Supone que nadie compite: no cuente con esto.
+**Es poco, y llega de golpe.** Con 100 USDT, el escenario Central hizo 18 ciclos en 108 días, todos
+en 6 fechas: 2, 23 y 30 de noviembre, y 25, 26 y 27 de diciembre. Antes de noviembre no hubo ninguno.
+Son muy pocos casos para prometer que se repita.
 
-Con 100 USDT hubo 223 ciclos, el 99 % con ganancia, repartidos en 98 de los 270 días. **El hueco
-más largo sin operar fue de 17 días.** El mejor mes tuvo 72 ciclos y el peor, 7.
+Qué lo limita:
 
-**Poner más de 250 USDT no gana más**: el par ETH/ARS tiene poca liquidez. El excedente queda
-quieto en USDT (`MAX_POR_COTIZACION_USDT`).
+- **Los retiros de pesos de Ripio.** Su centro de ayuda publica un tope de **3.000.000 de pesos por
+  año**, unos 1.700 USDT vendidos en total. Se amplía presentando documentación de ingresos. Mientras
+  no lo haga, poner más de 250 USDT no sirve: agota el cupo en pocos ciclos.
+- **Las comisiones.** Si Ripio le cobra 0,5 % por retirar pesos, los 1,71 USDT por mes bajan a 0,30.
+  Con 1 % no hay ganancia.
+- **El robo a Binance del 29 de octubre.** Hasta el 1 de noviembre no dejó retirar USDT. Esos días
+  Ripio pagó mucho más, pero nadie podía aprovecharlo: están excluidos de la tabla.
 
 ### Capital mínimo
 
-- **Técnico: 6,4 USDT.** Sale del mínimo de 5 USDT por orden que Binance exige en ETH/USDT. El bot
-  recalcula el valor al arrancar. Con tan poco, una pérdida del 10 % ya lo deja sin poder operar.
-- **Recomendado: 50 USDT.** La venta típica que aprovecha es de 32 USDT: con menos capital se
-  pierde parte de cada oportunidad, y los redondeos de Binance (1 USDT entero) pesan mucho.
-- **Mejor aprovechado: 100 a 250 USDT.**
+- **Técnico: 5,5 USDT.** Sale de los 5 USDT que exigen los dos exchanges para retirar. El bot lo
+  recalcula al arrancar.
+- **Recomendado: 100 USDT.** Con menos de 25, los redondeos de Binance (compra de a 1 USDT entero) se
+  llevan casi todo.
+- **Máximo útil: 250 USDT** con el tope anual de Ripio; 500 si se lo amplían.
 
-### Cómo se eligió la estrategia
+### Qué otras rutas se midieron
 
-- Se probaron seis tipos de orden (comprar y vender ETH, BTC y USDC). Sólo comprar ETH dio
-  ganancia neta sin depender de que suba una moneda.
-- El margen de 1,2 % es el mejor de los últimos 90 días. En los 180 anteriores, con 100 USDT, dio
-  +5,4 / +9,5 / +29,3 por mes. Entre 0,8 % y 2,5 % los tres escenarios también ganaron.
-- Competir en velocidad con otros bots (arbitraje triangular clásico) dio cero o pérdida.
+- **MEXC:** su USDT en pesos fue más barato que en Binance (1,6 % en promedio, en 30 días) y entrar con pesos cuesta
+  cerca de 4 %. No hay ciclo que deje ganancia. Aparece en `--comparar`, sólo para informar.
+- **La ruta inversa** (vender en Binance y recomprar en Ripio, que casi siempre está 0,5 % más barato):
+  depende de lo que Binance cobre por **retirar pesos**, que no está publicado. Con 1 % pierde. Con
+  0,5 % o menos convendría agregarla. Mírelo en la aplicación: Retirar → ARS.
+- **USDT contra USDC y otras monedas estables:** las diferencias son menores que las comisiones.
+- **P2P:** no se puede automatizar de forma confiable.
 
 ## Riesgos
 
-- **Devaluación.** Casi todo el capital trabajando está en pesos. En los 270 días el dólar subió
-  19 % y eso ya está descontado. Un salto de golpe **no lo frena ningún límite**: si el dólar sube
-  30 % en un día, el bot pierde cerca de un 23 %.
-- **Competencia.** Si otros bots reaccionan a sus órdenes, habrá menos ciclos. No se puede medir con
-  datos históricos.
-- **Corte de luz o de internet.** La orden abierta queda en Binance hasta que el bot vuelva. Si se
-  ejecuta mientras tanto, tendrá ETH sin cubrir. Al arrancar, el bot lo detecta y lo vende.
-- **Binance.** Los fondos están en la plataforma y sus reglas o comisiones pueden cambiar.
-- **Impuestos.** No están incluidos.
+- **Quedarse en pesos.** Entre la venta y la recompra el dinero está en pesos. Si el dólar salta en
+  ese rato, el ciclo pierde. La simulación supone que Binance acredita los pesos en 5 minutos; si
+  tarda más de una hora, la ganancia baja a cerca de la mitad y aparecen ciclos con pérdida.
+- **Los exchanges.** Pueden frenar retiros, como hizo Binance en octubre, pedir documentación por el
+  movimiento repetido de pesos o cambiar sus comisiones. El dinero en camino queda esperando.
+- **Impuestos.** No están incluidos. Consulte cómo declarar las ventas.
+- **Las claves permiten retirar.** Límite por IP, direcciones autorizadas y nada de compartir `.env`.
+
+### Sin comprobar con una cuenta real
+
+- Que Binance acredite transferencias que salen de un CVU de Ripio, y en cuánto tiempo.
+- La comisión y el límite de retiro de pesos de su cuenta en Ripio (los muestra `--verificar`).
+- La API privada de Ripio: se probó contra una copia hecha con su documentación.
 
 ## Protecciones
 
-- Cada orden real lleva un identificador propio. Si se corta la conexión, el bot pregunta por ella
-  en lugar de mandarla de nuevo.
-- Lleva su propia cuenta, separada del resto de su dinero en Binance, y la guarda en disco.
-- Frenos: 3 % de pérdida diaria, 10 % total, salto brusco de precios y noticias fuertes contra el peso.
+- Cada orden y cada retiro se anotan en el disco **antes** de enviarse. Si se corta la conexión, el
+  bot pregunta qué pasó; nunca repite un envío a ciegas.
+- Después de un corte de luz sigue desde donde estaba, mirando los saldos.
+- Si llega menos dinero del esperado, se detiene y avisa: hay una comisión que no conocía.
+- Lleva su propia cuenta: no toca el resto de su dinero en Binance ni en Ripio.
+- Frenos: 3 % de pérdida diaria, 10 % total, salto del dólar de 2 % y noticias fuertes contra el peso.
 - Las claves no se escriben en los registros. `.env` no se sube a git, pero **no está cifrado**.
 
 ## Configuración
@@ -132,14 +153,14 @@ Todo está en `.env`, explicado en [.env.example](.env.example).
 ```
 main.py                    línea de comandos
 run_bot.sh                 lo mantiene encendido
-src/arbitrage/pricing.py   estrategia: precio, tamaño y cobertura
-src/arbitrage/engine.py    ciclo del bot
+src/arbitrage/pricing.py   la cuenta de cada ciclo
+src/arbitrage/engine.py    motor: decide el próximo paso
 src/arbitrage/risk.py      frenos
 src/arbitrage/backtester.py, historical.py   simulación con datos reales
-src/api/market.py          precios y reglas de Binance
-src/api/live.py, paper.py  órdenes reales y simuladas
+src/api/binance.py, ripio.py                 cuentas reales
+src/api/simulado.py        cuentas simuladas con precios reales
 src/news/, src/tui/, src/utils/
-tests/                     incluye un Binance falso a nivel HTTP
+tests/                     incluye un Binance y un Ripio falsos a nivel HTTP
 ```
 
 Pruebas: `pip install -r requirements-dev.txt && pytest`
