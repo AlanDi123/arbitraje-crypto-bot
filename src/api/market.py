@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 
 import ccxt.async_support as ccxt
 
-from ..arbitrage.model import Libro, Punta, Reglas
+from ..arbitrage.model import Libro, Punta, Reglas, redondear
 from ..arbitrage.pricing import USDT_ARS, Cotizacion
 from ..utils.logger import obtener
 
@@ -20,6 +20,10 @@ class Operacion:
     ts: float
     precio: float
     cantidad: float
+
+
+# Sitio oficial de Binance sólo para datos de mercado: no opera ni necesita clave
+DATOS_PUBLICOS = "https://data-api.binance.vision/api/v3"
 
 
 def opciones(api_key: str = "", api_secret: str = "") -> dict:
@@ -40,7 +44,10 @@ def opciones(api_key: str = "", api_secret: str = "") -> dict:
 
 
 def crear_binance(api_key: str = "", api_secret: str = ""):
-    return ccxt.binance(opciones(api_key, api_secret))
+    x = ccxt.binance(opciones(api_key, api_secret))
+    if not api_key:
+        x.urls["api"]["public"] = DATOS_PUBLICOS
+    return x
 
 
 def pares_necesarios(cotizaciones: list[Cotizacion]) -> list[str]:
@@ -96,8 +103,18 @@ class Mercado:
         )
 
     async def operaciones(self, par: str, desde: float) -> list[Operacion]:
-        datos = await self.x.fetch_trades(par, int(desde * 1000), 1000)
-        return [Operacion(int(t["id"]), t["timestamp"] / 1000, float(t["price"]), float(t["amount"])) for t in datos]
+        # Se piden las últimas y se filtra acá: con fecha de inicio, ccxt limita la
+        # ventana a una hora y X/ARS puede pasar varias horas sin operaciones.
+        datos = await self.x.fetch_trades(par, None, 200)
+        ops = [Operacion(int(t["id"]), t["timestamp"] / 1000, float(t["price"]), float(t["amount"])) for t in datos]
+        return [o for o in ops if o.ts >= desde]
+
+    async def probar_orden(self, par: str, precio: float) -> None:
+        """Pide a Binance que valide una orden sin ejecutarla (order/test). Falla si la rechazaría."""
+        r = self.reglas[par]
+        precio = redondear(precio * 0.98, r.paso_precio)
+        cantidad = redondear(max(r.minimo_nocional * 1.2 / precio, r.minimo_cantidad) + r.paso_cantidad, r.paso_cantidad)
+        await self.x.create_order(par, "limit", "buy", cantidad, precio, {"timeInForce": "GTC", "test": True})
 
     async def leer_comisiones(self) -> None:
         """Comisiones reales de la cuenta (con impuestos y descuento por BNB)."""

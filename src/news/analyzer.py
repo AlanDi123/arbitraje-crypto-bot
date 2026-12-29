@@ -20,9 +20,9 @@ import feedparser
 from ..utils.logger import obtener
 
 FUENTES = {
-    "infobae": "https://www.infobae.com/arc/feeds/1.0/rss/economia/latest/",
+    "infobae": "https://www.infobae.com/arc/outboundfeeds/rss/category/economia/",
     "clarin": "https://www.clarin.com/rss/economia/",
-    "pagina12": "https://www.pagina12.com.ar/rss/seccion/economia",
+    "pagina12": "https://www.pagina12.com.ar/arc/outboundfeeds/rss/",
 }
 CONTRA_EL_PESO = (
     "devaluacion", "devalua", "devaluar", "corralito", "default", "cesacion de pagos", "salto del dolar", "salta el dolar",

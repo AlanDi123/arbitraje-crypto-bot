@@ -35,12 +35,12 @@ from .pricing import (
 from .risk import OPERAR, Riesgo
 
 # paso de precio, paso de cantidad, mínimo por orden (en la moneda cotizada).
-# Los pasos salen de los propios datos; en vivo todo se lee de la API.
+# Valores de Binance al 29/12/2026; en vivo se leen de la API.
 _REGLAS = {
-    "USDT/ARS": (0.1, 1.0, 10_000),
-    "ETH/ARS": (1.0, 0.00001, 10_000),
-    "USDC/ARS": (0.1, 1.0, 10_000),
-    "BTC/ARS": (1.0, 0.00001, 10_000),
+    "USDT/ARS": (0.1, 1.0, 2_000),
+    "ETH/ARS": (1.0, 0.00001, 2_000),
+    "USDC/ARS": (0.1, 1.0, 2_000),
+    "BTC/ARS": (1.0, 0.00001, 2_000),
     "ETH/USDT": (0.01, 0.0001, 5),
     "USDC/USDT": (0.00001, 1.0, 5),
     "BTC/USDT": (0.01, 0.00001, 5),

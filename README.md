@@ -66,13 +66,13 @@ mínimos de orden y devaluación del peso:
 | Capital | Pesimista | Central | Optimista | Ganancia media por ciclo* |
 |--:|--:|--:|--:|--:|
 | 5 | no alcanza | no alcanza | no alcanza | |
-| 10 | −0,2 | −0,2 | +1,3 | +0,08 |
-| 15 | +2,1 | +4,8 | +16,3 | +0,22 |
-| 25 | +3,0 | +6,7 | +20,3 | +0,31 |
-| 50 | +4,6 | +9,4 | +25,9 | +0,45 |
-| **100** | **+6,0** | **+12,0** | **+31,4** | **+0,60** |
-| 250 | +7,5 | +14,8 | +37,2 | +0,78 |
-| 500 o más | +7,5 | +14,8 | +37,2 | +0,78 |
+| 7 | +0,6 | +2,9 | +11,3 | +0,13 |
+| 10 | +1,6 | +3,7 | +13,7 | +0,17 |
+| 25 | +3,0 | +6,8 | +20,5 | +0,31 |
+| 50 | +4,6 | +9,5 | +26,1 | +0,45 |
+| **100** | **+6,1** | **+12,0** | **+31,7** | **+0,61** |
+| 250 | +7,5 | +14,8 | +37,3 | +0,79 |
+| 500 o más | +7,5 | +14,8 | +37,3 | +0,79 |
 
 \* Escenario Central, antes de la devaluación. Reproducible con `python main.py --backtest`.
 Pesimista es un promedio de seis corridas; el comando muestra una sola y puede variar unas décimas.
@@ -89,9 +89,10 @@ quieto en USDT (`MAX_POR_COTIZACION_USDT`).
 
 ### Capital mínimo
 
-- **Técnico: unos 10 USDT.** Es lo que exige el mínimo por orden de Binance; el bot calcula el
-  valor exacto al arrancar. Con tan poco, una pérdida chica lo deja sin poder operar.
-- **Recomendado: 50 USDT.** Soporta el freno de pérdida del 10 % sin acercarse al mínimo.
+- **Técnico: 6,4 USDT.** Sale del mínimo de 5 USDT por orden que Binance exige en ETH/USDT. El bot
+  recalcula el valor al arrancar. Con tan poco, una pérdida del 10 % ya lo deja sin poder operar.
+- **Recomendado: 50 USDT.** La venta típica que aprovecha es de 32 USDT: con menos capital se
+  pierde parte de cada oportunidad, y los redondeos de Binance (1 USDT entero) pesan mucho.
 - **Mejor aprovechado: 100 a 250 USDT.**
 
 ### Cómo se eligió la estrategia
@@ -99,7 +100,7 @@ quieto en USDT (`MAX_POR_COTIZACION_USDT`).
 - Se probaron seis tipos de orden (comprar y vender ETH, BTC y USDC). Sólo comprar ETH dio
   ganancia neta sin depender de que suba una moneda.
 - El margen de 1,2 % es el mejor de los últimos 90 días. En los 180 anteriores, con 100 USDT, dio
-  +5,4 / +9,5 / +29,0 por mes. Entre 0,8 % y 2,5 % los tres escenarios también ganaron.
+  +5,4 / +9,5 / +29,3 por mes. Entre 0,8 % y 2,5 % los tres escenarios también ganaron.
 - Competir en velocidad con otros bots (arbitraje triangular clásico) dio cero o pérdida.
 
 ## Riesgos

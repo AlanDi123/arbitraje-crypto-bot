@@ -16,8 +16,8 @@ from src.api.market import opciones
 
 SIMBOLOS = {
     # símbolo: (base, cotizada, paso de precio, paso de cantidad, mínimo por orden)
-    "USDTARS": ("USDT", "ARS", "0.1", "1", "5000"),
-    "ETHARS": ("ETH", "ARS", "1", "0.00001", "5000"),
+    "USDTARS": ("USDT", "ARS", "0.1", "1", "2000"),
+    "ETHARS": ("ETH", "ARS", "1", "0.00001", "2000"),
     "ETHUSDT": ("ETH", "USDT", "0.01", "0.0001", "5"),
     "BNBUSDT": ("BNB", "USDT", "0.01", "0.001", "5"),
 }
@@ -44,6 +44,7 @@ class BinanceFalso(ccxt.binance):
         self.pedidos: list[tuple[str, str, dict]] = []
         self.fallas: list = []  # funciones (metodo, ruta, parametros) -> "antes" | "despues" | None
         self.permisos = {"enableSpotAndMarginTrading": True, "enableWithdrawals": False, "ipRestrict": True}
+        self.rechazo = None  # respuesta de error para cualquier orden
         self.demora_en_mostrar = 0  # consultas que responden «no existe» aunque la orden exista
         self._id = 0
 
@@ -79,7 +80,12 @@ class BinanceFalso(ccxt.binance):
             libro = self._libro(p["symbol"])
             return {"lastUpdateId": 1, **{k: [[str(a), str(b)] for a, b in v] for k, v in libro.items()}}
         if ruta == "aggTrades":
-            return [t for t in self.publicas[p["symbol"]] if t["T"] >= int(p.get("startTime", 0))]
+            desde, hasta = int(p.get("startTime", 0)), int(p.get("endTime", 10**15))
+            en_rango = [t for t in self.publicas[p["symbol"]] if desde <= t["T"] <= hasta]
+            n = int(p.get("limit", 500))
+            return en_rango[:n] if "startTime" in p else en_rango[-n:]  # como Binance
+        if ruta == "order/test":
+            return self._validar(p) or {}
         if ruta == "order":
             return {"POST": self._crear, "GET": self._ver, "DELETE": self._cancelar}[metodo](p)
         if ruta == "myTrades":
@@ -138,14 +144,21 @@ class BinanceFalso(ccxt.binance):
         q = float(o["origQty"]) - float(o["executedQty"])
         return q * float(o["price"]) if o["side"] == "BUY" else q
 
-    def _crear(self, p):
-        s, q, precio = p["symbol"], float(p["quantity"]), float(p["price"])
-        base, cot, pp, pq, minimo = SIMBOLOS[s]
+    def _validar(self, p):
+        """Los filtros que Binance aplica antes de aceptar una orden."""
+        q, precio = float(p["quantity"]), float(p["price"])
+        _, _, pp, pq, minimo = SIMBOLOS[p["symbol"]]
         for valor, paso in ((precio, float(pp)), (q, float(pq))):
             if abs(valor / paso - round(valor / paso)) > 1e-6 or valor <= 0:
                 return {"code": -1013, "msg": "Filter failure: LOT_SIZE"}
         if q * precio < float(minimo):
             return {"code": -1013, "msg": "Filter failure: NOTIONAL"}
+        return self.rechazo
+
+    def _crear(self, p):
+        s, q, precio = p["symbol"], float(p["quantity"]), float(p["price"])
+        if error := self._validar(p):
+            return error
         if any(o["clientOrderId"] == p["newClientOrderId"] for o in self.ordenes.values()):
             return {"code": -2010, "msg": "Duplicate order sent."}
         self._id += 1

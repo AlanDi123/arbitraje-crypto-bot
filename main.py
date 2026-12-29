@@ -60,7 +60,7 @@ def hacer_backtest(cfg: Config, capital: float | None, ver_ciclos: bool) -> None
     from src.tui.dashboard import tabla_capitales, tabla_ciclos
 
     datos = Datos.leer()
-    capitales = [capital] if capital else [5, 10, 15, 25, 50, 100, 150, 250, 500, 1000, 5000]
+    capitales = [capital] if capital else [5, 7, 10, 15, 25, 50, 100, 150, 250, 500, 1000, 5000]
     ajustes = {
         "cotizaciones": cfg.cotizaciones, "pesos": cfg.pesos, "margen": cfg.margen, "comision": cfg.comision,
         "tope": cfg.tope_cotizacion, "perdida_diaria": cfg.perdida_diaria, "perdida_total": cfg.perdida_total,
@@ -154,6 +154,14 @@ async def verificar(cfg: Config) -> int:
         puntas = await mercado.puntas()
         for par, p in puntas.items():
             consola.print(f"  {par}: compra {p.bid:,.8g} / venta {p.ask:,.8g}")
+        if con_clave:
+            for par in mercado.pares:
+                try:
+                    await mercado.probar_orden(par, puntas[par].bid)
+                    consola.print(f"[green]✔[/green] Binance aceptaría una orden en {par} (validada sin ejecutarla)")
+                except ccxt.ExchangeError as e:
+                    consola.print(f"[red]✘[/red] Binance rechazaría una orden en {par}: {str(e)[:160]}")
+                    problemas += 1
         return 1 if problemas else 0
     finally:
         await mercado.cerrar()
@@ -351,8 +359,10 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as e:  # último recurso: queda en el registro y run_bot.sh reinicia
         obtener().exception("El bot se detuvo por un error")
         consola.print(f"[red]{type(e).__name__}:[/red] {str(e)[:300]}")
-        if isinstance(e, ccxt.NetworkError):
-            consola.print("No pude hablar con Binance. Revise la conexión, la VPN o si su red lo bloquea.")
+        if "restricted location" in str(e):
+            consola.print("Binance no atiende desde la ubicación de esta conexión. Ejecútelo desde su país.")
+        elif isinstance(e, ccxt.NetworkError):
+            consola.print("No pude hablar con Binance. Revise la conexión.")
         return 3
 
 

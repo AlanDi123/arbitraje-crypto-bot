@@ -111,7 +111,12 @@ def test_verificar_avisa_si_la_clave_permite_retiros(entorno):
     entorno.ajustes |= {"BINANCE_API_KEY": "k", "BINANCE_API_SECRET": "s"}
     entorno.permisos["enableWithdrawals"] = True
     assert programa.main(["--verificar"]) == 0
-    assert "RETIROS" in programa.consola.export_text()
+    texto = programa.consola.export_text()
+    assert "RETIROS" in texto and texto.count("aceptaría una orden") == 3
+    assert not entorno.ordenes
+    entorno.rechazo = {"code": -2010, "msg": "This symbol is not permitted for this account."}
+    assert programa.main(["--verificar"]) == 1
+    assert "not permitted" in programa.consola.export_text()
 
 
 def test_panel_se_dibuja(entorno, cfg):

@@ -53,6 +53,18 @@ async def test_supuestos_pesimistas(cfg):
     await falso.close()
 
 
+async def test_ve_operaciones_despues_de_horas_de_silencio(cfg):
+    """Con fecha de inicio, ccxt sólo pide una hora: el simulador quedaba ciego."""
+    falso = BinanceFalso()
+    m = await armar(cfg, falso)
+    await m.paso()
+    m.broker._desde["ETH/ARS"] -= 3 * 3600  # la última operación vista fue hace tres horas
+    falso.publicar("ETHARS", 2_900_000, 0.01)
+    await m.paso()
+    assert m.e.ciclos == 1
+    await falso.close()
+
+
 async def test_la_demora_simulada_impide_llenados_instantaneos(cfg):
     falso = BinanceFalso()
     m = await armar(cfg, falso, latencia=5)
