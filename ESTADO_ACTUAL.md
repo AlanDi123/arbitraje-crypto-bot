@@ -1,3 +1,6 @@
+> **⚠️ Documento histórico.** Describe la versión anterior, que en realidad no ejecutaba
+> arbitraje. Los comandos y archivos de abajo ya no existen. Vea [README.md](README.md).
+
 # 🤖 BOT DE ARBITRAJE - ESTADO ACTUAL Y CONFIGURACIÓN
 
 ## ✅ IMPLEMENTADO Y FUNCIONANDO
@@ -161,7 +164,7 @@ Ciclo 11+: Retirar 50%, reinvertir 50%
 
 ### Iniciar el bot
 ```bash
-cd /home/whiterman1/Prueba
+cd ruta/del/bot
 ./run_bot.sh
 ```
 
@@ -182,7 +185,7 @@ tail -f data/logs/bot_runner.log
 
 ### Detener el bot
 ```bash
-pkill -f "python3 /home/whiterman1/Prueba/main.py"
+pkill -f "python3 ruta/del/bot/main.py"
 ```
 
 ---

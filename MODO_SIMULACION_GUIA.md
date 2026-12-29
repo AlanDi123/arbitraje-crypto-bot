@@ -1,3 +1,6 @@
+> **⚠️ Documento histórico.** La simulación que describe nunca llegaba al panel ni usaba el libro de
+> órdenes. La actual se explica en [README.md](README.md#uso).
+
 # 🤖 MODO SIMULACIÓN IMPLEMENTADO - GUÍA COMPLETA
 
 ## ✅ IMPLEMENTADO Y FUNCIONANDO
@@ -19,7 +22,7 @@ El **Modo Simulación** permite ejecutar el bot y ver CÓMO operaría en la real
 ### Opción 1: Desde el script run_bot.sh (RECOMENDADO)
 
 ```bash
-cd /home/whiterman1/Prueba
+cd ruta/del/bot
 ./run_bot.sh --simulation
 ```
 
@@ -36,7 +39,7 @@ Iniciando en MODO SIMULACIÓN
 ### Opción 2: Desde Python directamente
 
 ```bash
-cd /home/whiterman1/Prueba
+cd ruta/del/bot
 source venv/bin/activate
 python3 main.py --simulation
 ```

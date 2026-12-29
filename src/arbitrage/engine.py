@@ -1,277 +1,284 @@
+"""Motor: cada vuelta mira precios, contabiliza, se cubre y vuelve a cotizar.
+
+El estado es simplemente «cuánto tengo de cada moneda» comparado con «cuánto
+quiero tener». Por eso se recupera solo: si una cobertura falla o el proceso se
+corta, en la vuelta siguiente la diferencia sigue ahí y se vuelve a intentar.
 """
-Módulo principal de arbitraje.
-Detecta oportunidades y ejecuta operaciones entre múltiples exchanges.
-"""
+
+from __future__ import annotations
 
 import asyncio
-from typing import Optional, Dict, List
-from datetime import datetime
-from dataclasses import dataclass, field
+import time
+from datetime import datetime, timezone
 
-from ..utils import Config, setup_logger, TradeLogger
-from ..api import ExchangeManager
+import ccxt.async_support as ccxt
 
+from ..api.live import OrdenIncierta
+from ..api.market import Mercado
+from ..utils.config import Config
+from ..utils.logger import obtener
+from ..utils.state import Almacen, Estado
+from .model import COMPRA, Libro, Llenado, Orden, Punta, Saldos
+from .pricing import (
+    USDT_ARS,
+    asignar_capital,
+    limitar_a_saldo,
+    objetivos,
+    ordenes_de_cobertura,
+    precio_cotizacion,
+    precio_limite,
+    tamano,
+)
+from .risk import A_USDT, OPERAR, Decision, Riesgo
 
-@dataclass
-class ArbitrageOpportunity:
-    """Representa una oportunidad de arbitraje."""
-    buy_exchange: str
-    sell_exchange: str
-    buy_price: float
-    sell_price: float
-    spread: float
-    spread_percent: float
-    estimated_profit: float
-    estimated_profit_percent: float
-    timestamp: datetime = field(default_factory=datetime.now)
-    symbol: str = "USDT/ARS"
-
-
-@dataclass
-class Position:
-    """Representa una posición abierta de arbitraje."""
-    id: str
-    buy_exchange: str
-    sell_exchange: str
-    entry_amount: float
-    entry_price: float
-    entry_timestamp: datetime
-    exit_price: Optional[float] = None
-    exit_timestamp: Optional[datetime] = None
-    profit: Optional[float] = None
-    profit_percent: Optional[float] = None
-    status: str = "open"
+RECUPERABLES = (ccxt.BaseError, OrdenIncierta, asyncio.TimeoutError, OSError, RuntimeError)
 
 
-class ArbitrageEngine:
-    """
-    Motor principal de arbitraje multi-exchange.
-    Detecta oportunidades y gestiona operaciones entre todos los exchanges configurados.
-    """
+class CapitalInsuficiente(RuntimeError):
+    pass
 
-    def __init__(
-        self,
-        config: Config,
-        exchange_manager: ExchangeManager,
-        trade_logger: TradeLogger
-    ):
-        self.config = config
-        self.exchange_manager = exchange_manager
-        self.logger = trade_logger
-        self.base_logger = setup_logger("arbitrage.engine")
 
-        self.is_running = False
-        self.current_positions: List[Position] = []
-        self.position_counter = 0
-        self.cooldown_until = 0
+class Motor:
+    def __init__(self, cfg: Config, mercado: Mercado, broker, almacen: Almacen, estado: Estado, avisar=lambda t: None):
+        self.cfg, self.m, self.broker = cfg, mercado, broker
+        self.almacen, self.e, self.avisar = almacen, estado, avisar
+        self.saldos = Saldos(estado.saldos)
+        self.e.saldos = self.saldos
+        self.riesgo = Riesgo(cfg.archivo_parar, cfg.perdida_diaria, cfg.perdida_total, cfg.margen / 2)
+        self.noticias_en_pausa = lambda: ""
+        self.log = obtener()
+        self.puntas: dict[str, Punta] = {}
+        self.capital = 0.0
+        self.reparto: dict[str, float] = {}
+        self.decision = Decision(OPERAR)
+        self.ultimos: list[dict] = []
+        self.errores = 0
+        self._activo = False
+        self._parar = asyncio.Event()
+        if broker.real:
+            broker.al_cambiar = self.guardar
 
-        # Estadísticas
-        self.total_trades = 0
-        self.profitable_trades = 0
-        self.total_profit = 0
-        self.total_volume = 0
+    # -- ciclo de vida --------------------------------------------------------
 
-    async def start(self) -> None:
-        """Inicia el motor de arbitraje."""
-        self.is_running = True
-        self.base_logger.info("🚀 Motor de arbitraje iniciado")
-        self.base_logger.info(f"📊 Exchanges disponibles: {self.exchange_manager.get_all_exchanges()}")
+    async def recuperar(self) -> None:
+        """Cancela las órdenes de la sesión anterior y contabiliza lo que se ejecutó."""
+        self._contabilizar(await self.broker.iniciar())
 
-        while self.is_running:
+    async def iniciar(self) -> None:
+        await self.recuperar()
+        self.puntas = await self.m.puntas(self._extra())
+        self.capital = self._valor(self.puntas)
+        if not self.e.capital_inicial:
+            self.e.capital_inicial = self.capital
+            self.e.inicio = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self._repartir(exigir=True)
+        self.guardar()
+
+    async def correr(self) -> None:
+        """Repite `paso` hasta que se pida parar."""
+        while not self._parar.is_set():
+            inicio = time.monotonic()
+            espera = self.cfg.intervalo
             try:
-                await self.check_opportunities()
-                await asyncio.sleep(1)
-            except asyncio.CancelledError:
+                await self.paso()
+                if self.errores >= 3:
+                    self.avisar("✅ Conexión recuperada")
+                self.errores = 0
+            except RECUPERABLES as e:
+                self.errores += 1
+                espera = min(60.0, 2.0**self.errores)
+                self.log.error("Vuelta fallida (%d seguidas): %s: %s", self.errores, type(e).__name__, e)
+                if self.errores == 3:
+                    self.avisar(f"⚠️ Tres errores seguidos: {type(e).__name__}. Retiro las órdenes y sigo intentando.")
+                if self.errores >= 3:
+                    await self._retirar_sin_fallar()
+            try:
+                await asyncio.wait_for(self._parar.wait(), max(0.05, espera - (time.monotonic() - inicio)))
+            except asyncio.TimeoutError:
+                pass
+
+    def pedir_parada(self) -> None:
+        self._parar.set()
+
+    async def cerrar(self, liquidar: bool = False) -> None:
+        """Retira las órdenes; con `liquidar`, además convierte todo a USDT."""
+        for intento in range(3):
+            try:
+                await self.broker.cancelar_todo()
+                self._contabilizar(await self.broker.revisar({}))
+                if liquidar:
+                    self.puntas = await self.m.puntas(self._extra())
+                    await self._cubrir({m: 0.0 for m in objetivos({}, self.cfg.cotizaciones)})
                 break
-            except Exception as e:
-                self.base_logger.error(f"Error en el loop de arbitraje: {e}")
-                await asyncio.sleep(5)
+            except RECUPERABLES as e:
+                self.log.error("No pude cerrar limpio (intento %d): %s", intento + 1, e)
+                await asyncio.sleep(2)
+        else:
+            self.avisar("🚨 No pude confirmar el retiro de las órdenes. Revíselas en Binance.")
+        self.guardar()
 
-    async def stop(self) -> None:
-        """Detiene el motor de arbitraje."""
-        self.is_running = False
-        self.base_logger.info("🛑 Motor de arbitraje detenido")
-
-    async def check_opportunities(self) -> None:
-        """Verifica si hay oportunidades de arbitraje entre todos los exchanges."""
-        if datetime.now().timestamp() < self.cooldown_until:
-            return
-
-        if len(self.current_positions) >= self.config.max_positions:
-            return
-
-        opportunities = await self.exchange_manager.get_arbitrage_opportunities()
-
-        if not opportunities:
-            return
-
-        best_opportunity = opportunities[0]
-
-        self.base_logger.info(
-            f"💰 Oportunidad detectada: {best_opportunity['buy_exchange']} → {best_opportunity['sell_exchange']} | "
-            f"Spread: {best_opportunity['spread_percent']:.2f}% | "
-            f"Profit Est: {best_opportunity['estimated_profit_percent']:.2f}%"
-        )
-
-        opportunity = ArbitrageOpportunity(
-            buy_exchange=best_opportunity['buy_exchange'],
-            sell_exchange=best_opportunity['sell_exchange'],
-            buy_price=best_opportunity['buy_price'],
-            sell_price=best_opportunity['sell_price'],
-            spread=best_opportunity['spread'],
-            spread_percent=best_opportunity['spread_percent'],
-            estimated_profit=0,
-            estimated_profit_percent=best_opportunity['estimated_profit_percent'],
-            timestamp=datetime.now(),
-        )
-
-        await self.execute_arbitrage(opportunity)
-
-    async def execute_arbitrage(self, opportunity: ArbitrageOpportunity) -> None:
-        """Ejecuta una operación de arbitraje entre dos exchanges."""
-        self.base_logger.info(
-            f"🎯 Ejecutando arbitraje: {opportunity.buy_exchange} → {opportunity.sell_exchange}"
-        )
-
-        capital_to_use = self.config.initial_capital
-
-        buy_exchange = self.exchange_manager.get_exchange(opportunity.buy_exchange)
-        sell_exchange = self.exchange_manager.get_exchange(opportunity.sell_exchange)
-
-        if not buy_exchange or not sell_exchange:
-            self.base_logger.error("Exchange no disponible")
-            return
-
-        buy_usdt = await buy_exchange.get_balance('USDT')
-        sell_usdt = await sell_exchange.get_balance('USDT')
-
-        self.base_logger.debug(
-            f"Balances - {opportunity.buy_exchange}: {buy_usdt} USDT, "
-            f"{opportunity.sell_exchange}: {sell_usdt} USDT"
-        )
-
+    async def _retirar_sin_fallar(self) -> None:
         try:
-            buy_order = await buy_exchange.create_market_order(
-                symbol='USDT/ARS', side='buy', amount=capital_to_use
-            )
+            await self.broker.cancelar_todo()
+        except RECUPERABLES as e:
+            self.log.warning("Todavía no pude retirar las órdenes: %s", e)
 
-            if 'error' in buy_order:
-                raise Exception(f"Error en orden de compra: {buy_order['error']}")
+    # -- una vuelta -----------------------------------------------------------
 
-            sell_order = await sell_exchange.create_market_order(
-                symbol='USDT/ARS', side='sell', amount=capital_to_use
-            )
+    async def paso(self) -> None:
+        pares = list(dict.fromkeys(c.par for c in self.cfg.cotizaciones))
+        puntas, *libros = await asyncio.gather(self.m.puntas(self._extra()), *(self.m.libro(p) for p in pares))
+        self.puntas = puntas
+        libros = dict(zip(pares, libros))
 
-            if 'error' in sell_order:
-                try:
-                    await buy_exchange.cancel_order(buy_order.get('id'), 'USDT/ARS')
-                except:
-                    pass
-                raise Exception(f"Error en orden de venta: {sell_order['error']}")
+        antes = Saldos(self.saldos)
+        llenados = await self.broker.revisar(libros)
+        self._contabilizar(llenados)
+        self.capital = self._valor(puntas)
 
-            self.position_counter += 1
-            position = Position(
-                id=f"ARB-{self.position_counter:04d}",
-                buy_exchange=opportunity.buy_exchange,
-                sell_exchange=opportunity.sell_exchange,
-                entry_amount=capital_to_use,
-                entry_price=opportunity.buy_price,
-                entry_timestamp=datetime.now(),
-            )
+        previa = self.decision
+        self.decision = self.riesgo.evaluar(self.e, self.capital, puntas, self.m.ahora())
+        if self.decision.accion == OPERAR and (motivo := self.noticias_en_pausa()):
+            self.decision = Decision("no_cotizar", motivo)
+        if self.decision != previa and self.decision.motivo:
+            self.log.warning("Freno: %s", self.decision.motivo)
+            if self.decision.accion == A_USDT:
+                self.avisar(f"🛑 {self.decision.motivo}. Paso todo a USDT.")
+        if self.decision.accion != OPERAR:
+            await self.broker.cancelar_todo()
 
-            self.current_positions.append(position)
+        self._repartir()
+        reparto = {} if self.decision.accion == A_USDT else self.reparto
+        await self._cubrir(objetivos(reparto, self.cfg.cotizaciones))
+        if llenados:
+            self._cerrar_ciclo(antes, llenados)
+        if self.decision.accion == OPERAR:
+            await self._cotizar(libros)
+        self.guardar()
 
-            self.logger.log_trade_open(
-                exchange=f"{opportunity.buy_exchange}/{opportunity.sell_exchange}",
-                pair='USDT/ARS',
-                side='ARBITRAGE',
-                amount=capital_to_use,
-                price=opportunity.buy_price,
-                order_id=position.id
-            )
-
-            estimated_profit = capital_to_use * (opportunity.estimated_profit_percent / 100)
-            position.profit = estimated_profit
-            position.profit_percent = opportunity.estimated_profit_percent
-
-            self.total_trades += 1
-            self.total_volume += capital_to_use
-
-            self.cooldown_until = datetime.now().timestamp() + self.config.cooldown_seconds
-
-            self.base_logger.info(
-                f"✅ Arbitraje ejecutado: {position.id} | "
-                f"Monto: {capital_to_use} USDT | "
-                f"Ganancia Est: {estimated_profit:.2f} USDT ({opportunity.estimated_profit_percent:.2f}%)"
-            )
-
-            await self.close_position(position, opportunity.sell_price)
-
-        except Exception as e:
-            self.logger.log_error("execute_arbitrage", e, {
-                'buy_exchange': opportunity.buy_exchange,
-                'sell_exchange': opportunity.sell_exchange,
-                'capital_to_use': capital_to_use
-            })
-            self.base_logger.error(f"❌ Error ejecutando arbitraje: {e}")
-
-    async def close_position(self, position: Position, exit_price: float) -> None:
-        """Cierra una posición y registra la ganancia/pérdida."""
-        position.exit_price = exit_price
-        position.exit_timestamp = datetime.now()
-        position.status = "closed"
-
-        position.profit = position.entry_amount * (exit_price - position.entry_price) / position.entry_price
-        position.profit_percent = (position.profit / position.entry_amount) * 100
-
-        self.logger.log_trade_close(
-            exchange=f"{position.buy_exchange}/{position.sell_exchange}",
-            pair='USDT/ARS',
-            side='ARBITRAGE',
-            amount=position.entry_amount,
-            entry_price=position.entry_price,
-            exit_price=exit_price,
-            profit=position.profit,
-            profit_percent=position.profit_percent,
-            order_id=position.id
+    def _repartir(self, exigir: bool = False) -> None:
+        minimo = self.minimo_por_orden()
+        self.reparto = asignar_capital(
+            self.capital, self.cfg.cotizaciones, self.cfg.pesos, minimo, self.cfg.tope_cotizacion
         )
+        if not self.reparto:
+            texto = f"Capital de {self.capital:.2f} USDT: no alcanza. El mínimo técnico hoy es {minimo / 0.98:.2f} USDT"
+            if exigir:
+                raise CapitalInsuficiente(texto)
+            self.e.detenido = self.e.detenido or texto
 
-        if position.profit > 0:
-            self.profitable_trades += 1
-        self.total_profit += position.profit
+    def minimo_por_orden(self) -> float:
+        """Menor orden (USDT) que Binance acepta en los tres pasos, con 25 % de aire."""
+        usdt = self.puntas[USDT_ARS]
+        minimos = [self.m.reglas[USDT_ARS].minimo_nocional / usdt.bid, self.m.reglas[USDT_ARS].minimo_cantidad]
+        for c in self.cfg.cotizaciones:
+            x = self.puntas[c.par_usdt]
+            r, ru = self.m.reglas[c.par], self.m.reglas[c.par_usdt]
+            minimos += [r.minimo_nocional / usdt.bid, r.minimo_cantidad * x.ask, ru.minimo_nocional, ru.minimo_cantidad * x.ask]
+        return 1.25 * max(minimos)
 
-        self.current_positions.remove(position)
+    async def _cubrir(self, meta: dict[str, float]) -> None:
+        """Lleva el inventario al objetivo con órdenes inmediatas."""
+        for orden in ordenes_de_cobertura(self.saldos, meta, self.puntas, self.m.reglas, self.cfg.tolerancia_cobertura):
+            recortada = limitar_a_saldo(orden, self.saldos, self.m.reglas[orden.par])
+            if not recortada:
+                continue
+            f = await self.broker.inmediata(recortada)
+            if f:
+                self._contabilizar([f])
+            if not f or f.cantidad < recortada.cantidad * 0.999:
+                self.log.warning("Cobertura incompleta en %s: reintento en la próxima vuelta", orden.par)
 
-        self.base_logger.info(
-            f"📊 Posición cerrada: {position.id} | "
-            f"Ganancia: {position.profit:.2f} USDT ({position.profit_percent:.2f}%) | "
-            f"Total acumulado: {self.total_profit:.2f} USDT"
-        )
+    async def _cotizar(self, libros) -> None:
+        usdt = self.puntas[USDT_ARS]
+        for c in self.cfg.cotizaciones:
+            monto = self.reparto.get(c.nombre, 0.0)
+            actual = self.broker.vigente(c.nombre)
+            if monto <= 0:
+                if actual:
+                    await self.broker.cancelar(c.nombre)
+                continue
+            reglas = self.m.reglas[c.par]
+            limite = precio_limite(c, self.puntas[c.par_usdt], usdt, self.m.reglas, self.cfg.margen)
+            ajeno = self.broker.libro_ajeno(c.par, libros[c.par])
+            precio = precio_cotizacion(c, limite, ajeno, reglas.paso_precio)
+            cantidad = tamano(c, monto, precio, usdt, self.saldos, reglas)
+            if actual and self._sirve(c.lado, actual, limite, precio, cantidad, ajeno):
+                continue
+            if cantidad > 0:
+                await self.broker.cotizar(c.nombre, Orden(c.par, c.lado, cantidad, precio))
+            elif actual:
+                await self.broker.cancelar(c.nombre)
 
-    def get_statistics(self) -> Dict:
-        """Obtiene estadísticas del motor de arbitraje."""
-        return {
-            'total_trades': self.total_trades,
-            'profitable_trades': self.profitable_trades,
-            'win_rate': (self.profitable_trades / self.total_trades * 100) if self.total_trades > 0 else 0,
-            'total_profit': self.total_profit,
-            'total_volume': self.total_volume,
-            'active_positions': len(self.current_positions),
-            'avg_profit_per_trade': (self.total_profit / self.total_trades) if self.total_trades > 0 else 0,
+    def _sirve(self, lado: str, actual: Orden, limite: float, precio: float, cantidad: float, ajeno: Libro) -> bool:
+        """¿Conviene dejar la orden donde está? Evita reponerla por cambios mínimos."""
+        signo = 1 if lado == COMPRA else -1
+        exceso = signo * (actual.precio / limite - 1)
+        if exceso > self.cfg.margen / 4:  # quedó demasiado generosa: cede hasta un cuarto del margen
+            return False
+        punta = ajeno.bids if lado == COMPRA else ajeno.asks
+        superada = bool(punta) and signo * (punta[0][0] - actual.precio) >= 0
+        if superada and signo * (precio - actual.precio) > 0:  # otro se puso adelante y todavía conviene mejorar
+            return False
+        if signo * (actual.precio - precio) / precio > 0.001:  # se puede cobrar más con un precio mejor
+            return False
+        return actual.cantidad >= cantidad * 0.8
+
+    # -- contabilidad ---------------------------------------------------------
+
+    def _extra(self) -> tuple[str, ...]:
+        return ("BNB/USDT",) if self.saldos.de("BNB") else ()
+
+    def _precios(self, puntas: dict[str, Punta]) -> dict[str, float]:
+        precios = {"ARS": 1 / puntas[USDT_ARS].medio}
+        for par, p in puntas.items():
+            if par.endswith("/USDT") and p.valida():
+                precios[par.split("/")[0]] = p.medio
+        return precios
+
+    def _valor(self, puntas: dict[str, Punta], saldos: Saldos | None = None) -> float:
+        saldos = self.saldos if saldos is None else saldos
+        precios = self._precios(puntas)
+        # si recién se empezó a pagar con BNB, su precio llega en la próxima vuelta
+        return Saldos({m: v for m, v in saldos.items() if m != "BNB" or "BNB" in precios}).valor(precios)
+
+    def _contabilizar(self, llenados: list[Llenado]) -> None:
+        for f in llenados:
+            self.saldos.aplicar(f)
+            self.log.info("Ejecutada %s %s %.8g a %.8g", "compra" if f.lado == COMPRA else "venta", f.par, f.cantidad, f.precio)
+        if llenados:
+            self.guardar()
+
+    def _cerrar_ciclo(self, antes: Saldos, llenados: list[Llenado]) -> None:
+        """Ganancia del ciclo: cambio de saldos valuado con UN mismo juego de precios.
+
+        Así no se mezcla con la suba o la baja del inventario, que va aparte.
+        """
+        ganancia = self._valor(self.puntas) - self._valor(self.puntas, antes)
+        a_usdt = 1 / self.puntas[USDT_ARS].medio
+        monto = sum(f.costo * (a_usdt if f.cotizada == "ARS" else 1) for f in llenados)
+        nombres = sorted({f"{f.base}_{'COMPRA' if f.lado == COMPRA else 'VENTA'}" for f in llenados})
+        self.capital = self._valor(self.puntas)
+        self.e.ciclos += 1
+        self.e.ganadores += ganancia > 0
+        self.e.ganancia_ciclos += ganancia
+        self.e.volumen += monto
+        fila = {
+            "fecha": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "numero": self.e.ciclos,
+            "operacion": "+".join(nombres),
+            "monto_usdt": round(monto, 4),
+            "ganancia_usdt": round(ganancia, 6),
+            "ganancia_pct": round(ganancia / monto * 100, 4) if monto else 0,
+            "capital_usdt": round(self.capital, 4),
+            "detalle": " | ".join(f"{f.par} {f.cantidad:.8g} a {f.precio:.8g}" for f in llenados),
         }
+        self.almacen.anotar_ciclo(fila)
+        self.ultimos = [*self.ultimos, fila][-10:]
+        texto = f"Ciclo {self.e.ciclos} {fila['operacion']}: {ganancia:+.4f} USDT sobre {monto:.2f} | capital {self.capital:.2f}"
+        self.log.info(texto)
+        self.avisar(f"{'🟢' if ganancia > 0 else '🔴'} [{self.cfg.modo}] {texto}")
 
-    def get_active_positions(self) -> List[Dict]:
-        """Obtiene las posiciones activas."""
-        return [
-            {
-                'id': p.id,
-                'buy_exchange': p.buy_exchange,
-                'sell_exchange': p.sell_exchange,
-                'entry_amount': p.entry_amount,
-                'entry_price': p.entry_price,
-                'entry_timestamp': p.entry_timestamp.isoformat(),
-                'profit': p.profit,
-                'profit_percent': p.profit_percent,
-            }
-            for p in self.current_positions
-        ]
+    def guardar(self) -> None:
+        self.e.ordenes = self.broker.exportar()
+        self.almacen.guardar(self.e)

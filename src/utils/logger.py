@@ -1,199 +1,49 @@
-"""
-Módulo de logging para el bot de arbitraje.
-Proporciona logs detallados en archivo y consola con colores.
-"""
+"""Registro del bot: siempre a archivo; a consola sólo si no hay panel."""
+
+from __future__ import annotations
 
 import logging
-import json
 import sys
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from datetime import datetime
-from typing import Optional
-from colorama import init, Fore, Style
 
-init(autoreset=True)
+NOMBRE = "arbitraje"
 
 
-class JSONFormatter(logging.Formatter):
-    """Formatea los logs como JSON para análisis posterior."""
-    
-    def format(self, record: logging.LogRecord) -> str:
-        log_data = {
-            "timestamp": datetime.now().isoformat(),
-            "level": record.levelname,
-            "logger": record.name,
-            "message": record.getMessage(),
-            "module": record.module,
-            "function": record.funcName,
-            "line": record.lineno,
-        }
-        
+class OcultarSecretos(logging.Filter):
+    """Evita que una credencial termine escrita en el registro."""
+
+    def __init__(self, secretos: list[str]):
+        super().__init__()
+        self.secretos = [s for s in secretos if len(s) >= 6]
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        texto = record.getMessage()
         if record.exc_info:
-            log_data["exception"] = self.formatException(record.exc_info)
-        
-        return json.dumps(log_data, ensure_ascii=False)
+            texto += "\n" + logging.Formatter().formatException(record.exc_info)
+        for s in self.secretos:
+            texto = texto.replace(s, "***")
+        record.msg, record.args, record.exc_info, record.exc_text = texto, (), None, None
+        return True
 
 
-class ColoredFormatter(logging.Formatter):
-    """Formatea los logs con colores para la consola."""
-    
-    COLORS = {
-        logging.DEBUG: Fore.CYAN,
-        logging.INFO: Fore.GREEN,
-        logging.WARNING: Fore.YELLOW,
-        logging.ERROR: Fore.RED,
-        logging.CRITICAL: Fore.RED + Style.BRIGHT,
-    }
-    
-    def format(self, record: logging.LogRecord) -> str:
-        color = self.COLORS.get(record.levelno, Fore.WHITE)
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        return f"{color}[{timestamp}] [{record.levelname}] {record.getMessage()}{Style.RESET_ALL}"
+def configurar(archivo: Path, nivel: str = "INFO", consola: bool = True, secretos: list[str] | None = None) -> logging.Logger:
+    log = logging.getLogger(NOMBRE)
+    for h in list(log.handlers):
+        log.removeHandler(h)
+        h.close()
+    log.setLevel(getattr(logging, nivel, logging.INFO))
+    log.propagate = False
+    archivo.parent.mkdir(parents=True, exist_ok=True)
+    salidas: list[logging.Handler] = [RotatingFileHandler(archivo, maxBytes=5_000_000, backupCount=3, encoding="utf-8")]
+    if consola:
+        salidas.append(logging.StreamHandler(sys.stdout))
+    for h in salidas:
+        h.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", "%Y-%m-%d %H:%M:%S"))
+        h.addFilter(OcultarSecretos(secretos or []))
+        log.addHandler(h)
+    return log
 
 
-def setup_logger(
-    name: str,
-    log_file: Optional[str] = None,
-    level: str = "INFO",
-    json_logs: bool = False
-) -> logging.Logger:
-    """
-    Configura un logger con salida a archivo y consola.
-    
-    Args:
-        name: Nombre del logger
-        log_file: Ruta al archivo de log (opcional)
-        level: Nivel de logging (DEBUG, INFO, WARNING, ERROR, CRITICAL)
-        json_logs: Si True, usa formato JSON para el archivo
-    
-    Returns:
-        Logger configurado
-    """
-    logger = logging.getLogger(name)
-    logger.setLevel(getattr(logging, level.upper()))
-    
-    # Evitar duplicar handlers
-    if logger.handlers:
-        return logger
-    
-    # Handler para consola
-    console_handler = logging.StreamHandler(sys.stdout)
-    console_handler.setLevel(logging.DEBUG)
-    console_handler.setFormatter(ColoredFormatter())
-    logger.addHandler(console_handler)
-    
-    # Handler para archivo
-    if log_file:
-        log_path = Path(log_file)
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        
-        file_handler = logging.FileHandler(log_path, encoding='utf-8')
-        file_handler.setLevel(logging.DEBUG)
-        
-        if json_logs:
-            file_handler.setFormatter(JSONFormatter())
-        else:
-            file_handler.setFormatter(logging.Formatter(
-                '%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-                datefmt='%Y-%m-%d %H:%M:%S'
-            ))
-        
-        logger.addHandler(file_handler)
-    
-    return logger
-
-
-class TradeLogger:
-    """Logger especializado para operaciones de trading."""
-    
-    def __init__(self, base_logger: logging.Logger):
-        self.logger = base_logger
-    
-    def log_trade_open(
-        self,
-        exchange: str,
-        pair: str,
-        side: str,
-        amount: float,
-        price: float,
-        order_id: str
-    ) -> None:
-        """Registra la apertura de una operación."""
-        self.logger.info(
-            f"📈 OPERACIÓN ABIERTA | Exchange: {exchange} | Par: {pair} | "
-            f"Lado: {side} | Cantidad: {amount} | Precio: {price} | OrderID: {order_id}"
-        )
-    
-    def log_trade_close(
-        self,
-        exchange: str,
-        pair: str,
-        side: str,
-        amount: float,
-        entry_price: float,
-        exit_price: float,
-        profit: float,
-        profit_percent: float,
-        order_id: str
-    ) -> None:
-        """Registra el cierre de una operación."""
-        emoji = "✅" if profit > 0 else "❌"
-        self.logger.info(
-            f"{emoji} OPERACIÓN CERRADA | Exchange: {exchange} | Par: {pair} | "
-            f"Cantidad: {amount} | Entrada: {entry_price} | Salida: {exit_price} | "
-            f"Ganancia: {profit} ({profit_percent:.2f}%) | OrderID: {order_id}"
-        )
-    
-    def log_arbitrage_opportunity(
-        self,
-        buy_exchange: str,
-        sell_exchange: str,
-        pair: str,
-        buy_price: float,
-        sell_price: float,
-        spread: float,
-        spread_percent: float,
-        estimated_profit: float
-    ) -> None:
-        """Registra una oportunidad de arbitraje detectada."""
-        self.logger.info(
-            f"💰 OPORTUNIDAD DE ARBITRAJE | Comprar: {buy_exchange} @ {buy_price} | "
-            f"Vender: {sell_exchange} @ {sell_price} | Spread: {spread_percent:.2f}% | "
-            f"Ganancia Estimada: {estimated_profit}"
-        )
-    
-    def log_error(
-        self,
-        operation: str,
-        error: Exception,
-        context: Optional[dict] = None
-    ) -> None:
-        """Registra un error con contexto."""
-        context_str = f" | Contexto: {context}" if context else ""
-        self.logger.error(f"❌ ERROR en {operation}: {error}{context_str}")
-    
-    def log_news_impact(
-        self,
-        headline: str,
-        sentiment: str,
-        expected_impact: str,
-        confidence: float
-    ) -> None:
-        """Registra el impacto de una noticia en el mercado."""
-        self.logger.info(
-            f"📰 NOTICIA DETECTADA | Titular: {headline[:50]}... | "
-            f"Sentimiento: {sentiment} | Impacto: {expected_impact} | "
-            f"Confianza: {confidence:.2f}"
-        )
-    
-    def log_ml_prediction(
-        self,
-        prediction: str,
-        confidence: float,
-        features: dict
-    ) -> None:
-        """Registra una predicción del modelo de ML."""
-        self.logger.debug(
-            f"🤖 ML PREDICTION | {prediction} | Confianza: {confidence:.2f} | "
-            f"Features: {features}"
-        )
+def obtener() -> logging.Logger:
+    return logging.getLogger(NOMBRE)

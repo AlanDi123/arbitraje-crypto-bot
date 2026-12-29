@@ -1,3 +1,7 @@
+> **⚠️ Cifras de la versión anterior; la conclusión sigue en pie: no pida un préstamo para esto.**
+> La ganancia histórica se frena en unos 7 a 15 USDT por mes aunque ponga más capital (vea
+> [README.md](README.md#cuánto-puede-ganar)), muy por debajo de cualquier cuota de esta tabla. Las tasas no están actualizadas.
+
 # 📊 ANÁLISIS FINANCIERO: ¿CONVIENE SACAR PRÉSTAMO PARA ARBITRAJE?
 
 ## ⚠️ MI OPINIÓN PROFESIONAL (DIRECTA Y HONESTA)

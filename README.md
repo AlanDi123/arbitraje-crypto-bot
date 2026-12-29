@@ -1,311 +1,144 @@
-# 🤖 Bot de Arbitraje USDT/ARS
+# Bot de arbitraje en pesos argentinos (Binance)
 
-Bot de trading automatizado que ejecuta operaciones de **arbitraje real** entre **múltiples exchanges**, aprovechando las diferencias de precio del par USDT/ARS.
+Mantiene una orden de compra de ETH en pesos por debajo del precio justo. Cuando alguien
+apurado se la vende, el bot deshace la posición en segundos en los dos pares con mucha
+liquidez y se queda con la diferencia. Todo ocurre **dentro de Binance**: no hay retiros,
+transferencias ni otra plataforma.
 
-## ⚠️ ADVERTENCIAS IMPORTANTES
-
-1. **Riesgo de Pérdida**: El trading de criptomonedas conlleva riesgos significativos. Puedes perder todo tu capital.
-2. **Capital Mínimo**: Con 7 USDT estás por debajo del mínimo de Binance (~5-10 USDT por orden). Considera depositar más fondos.
-3. **Configuración Requerida**: Necesitas APIs configuradas en al menos 2 exchanges.
-4. **No es Consejo Financiero**: Este software es solo para fines educativos.
-
-## 🚀 Características
-
-- **Arbitraje Multi-Exchange**: Opera entre Binance, Bybit, OKX, KuCoin, Gate.io, y exchanges argentinos
-- **Detección Automática**: Encuentra oportunidades entre TODOS los exchanges configurados
-- **Análisis de Noticias**: Monitoreo en tiempo real de noticias argentinas (Infobae, Clarín, Página/12)
-- **Machine Learning**: Modelo que aprende de operaciones anteriores usando scikit-learn
-- **Dashboard TUI**: Interfaz en consola con información en tiempo real
-- **Notificaciones Telegram**: Alertas de operaciones, errores y resúmenes
-- **Backtesting**: Evalúa la estrategia con datos históricos
-- **Gestión de Riesgo**: Stop-loss del 5%, cooldown entre operaciones
-- **Logs Detallados**: Registro completo de todas las operaciones
-- **Cifrado de Credenciales**: Las API keys se cifran con contraseña maestra
-
-## 📋 Requisitos
-
-- Python 3.9+
-- Linux, Windows o macOS
-- Cuentas en al menos 2 exchanges
-- API Keys con permisos de trading
-- Bot de Telegram y Chat ID
-
-## 🔧 Instalación
-
-### 1. Clonar/Crear el proyecto
-
-```bash
-cd /path/to/Prueba
+```
+ARS ──compra barata──▶ ETH ──venta inmediata──▶ USDT ──venta inmediata──▶ ARS
+      (ETH/ARS, el bot espera)      (ETH/USDT)              (USDT/ARS)
 ```
 
-### 2. Crear entorno virtual (recomendado)
+**Por defecto simula**: usa precios reales de Binance y dinero ficticio, sin claves.
+
+> No es consejo financiero. Puede perder dinero. Lea [Riesgos](#riesgos) antes del modo real.
+
+## Instalación
+
+Necesita Python 3.11 o superior.
 
 ```bash
-python -m venv venv
-source venv/bin/activate  # Linux/Mac
-# o
-venv\Scripts\activate  # Windows
-```
-
-### 3. Instalar dependencias
-
-```bash
+python3 -m venv venv
+source venv/bin/activate          # Windows: venv\Scripts\activate
 pip install -r requirements.txt
+cp .env.example .env              # si ya tenía un .env, cópielo de nuevo: cambiaron las variables
 ```
 
-**Nota**: TA-Lib puede requerir instalación previa del sistema:
-```bash
-# Ubuntu/Debian
-sudo apt-get install libta-lib
+## Uso
 
-# macOS
-brew install ta-lib
+| Comando | Qué hace |
+|---|---|
+| `python main.py` | Simula en vivo, con panel |
+| `python main.py --backtest` | Ganancia histórica según el capital |
+| `python main.py --backtest --capital 100 --ciclos` | Detalle de cada ciclo, también en CSV |
+| `python main.py --verificar` | Revisa conexión, clave, comisiones y mínimos |
+| `python main.py --real` | Opera con dinero real (pide confirmación) |
+| `python main.py --resumen` | Lo ganado hasta ahora |
+| `python main.py --liquidar` | Retira las órdenes y pasa todo a USDT |
+| `python main.py --reanudar` | Vuelve a habilitar el bot después de una parada por pérdida |
+| `python main.py --reiniciar` | Archiva lo anterior y empieza de cero |
+| `python main.py --comparar` | Compara USDT/ARS entre plataformas argentinas (sólo informa) |
+| `python main.py --actualizar-datos 90` | Descarga datos nuevos para el backtest |
+| `./run_bot.sh --daemon` | Lo deja encendido en segundo plano y lo reinicia si falla |
+| `./run_bot.sh --stop` | Lo detiene y retira las órdenes |
 
-# Windows: Descargar de https://github.com/cgohlke/talib-builds
+Agregue `--real` a `--resumen`, `--liquidar`, `--reanudar` o `--reiniciar` para que actúen sobre la
+cuenta real; sin eso, actúan sobre la simulación.
+
+Para frenar todo sin tocar el proceso, cree el archivo `data/PARAR`: el bot retira las órdenes
+y pasa a USDT. Al borrarlo, sigue.
+
+### Pasar a dinero real
+
+1. Déjelo simulando al menos dos semanas y mire `--resumen`.
+2. Cree una clave de API en Binance con lectura y Spot. **No habilite retiros** y limítela a su IP.
+3. Póngala en `.env` y ejecute `python main.py --verificar`.
+4. Tenga en Spot los USDT de `INITIAL_CAPITAL_USDT`. El bot compra los pesos solo.
+5. `python main.py --real`. En segundo plano: `CONFIRMAR_REAL=SI ./run_bot.sh --daemon --real`.
+
+## Cuánto puede ganar
+
+Simulación sobre 270 días de operaciones reales de Binance (3 de abril a 28 de diciembre de
+2026), reinvirtiendo lo ganado. USDT **netos por mes**, descontados comisiones, deslizamiento,
+mínimos de orden y devaluación del peso:
+
+| Capital | Pesimista | Central | Optimista | Ganancia media por ciclo* |
+|--:|--:|--:|--:|--:|
+| 5 | no alcanza | no alcanza | no alcanza | |
+| 10 | −0,2 | −0,2 | +1,3 | +0,08 |
+| 15 | +2,1 | +4,8 | +16,3 | +0,22 |
+| 25 | +3,0 | +6,7 | +20,3 | +0,31 |
+| 50 | +4,6 | +9,4 | +25,9 | +0,45 |
+| **100** | **+6,0** | **+12,0** | **+31,4** | **+0,60** |
+| 250 | +7,5 | +14,8 | +37,2 | +0,78 |
+| 500 o más | +7,5 | +14,8 | +37,2 | +0,78 |
+
+\* Escenario Central, antes de la devaluación. Reproducible con `python main.py --backtest`.
+Pesimista es un promedio de seis corridas; el comando muestra una sola y puede variar unas décimas.
+
+- **Pesimista:** otro bot se lleva la mitad de las oportunidades y la reacción tarda 3 segundos.
+- **Central:** se llega a todas, pero cobrando sólo el margen mínimo.
+- **Optimista:** se cobra casi todo el descuento. Supone que nadie compite: no cuente con esto.
+
+Con 100 USDT hubo 223 ciclos, el 99 % con ganancia, repartidos en 98 de los 270 días. **El hueco
+más largo sin operar fue de 17 días.** El mejor mes tuvo 72 ciclos y el peor, 7.
+
+**Poner más de 250 USDT no gana más**: el par ETH/ARS tiene poca liquidez. El excedente queda
+quieto en USDT (`MAX_POR_COTIZACION_USDT`).
+
+### Capital mínimo
+
+- **Técnico: unos 10 USDT.** Es lo que exige el mínimo por orden de Binance; el bot calcula el
+  valor exacto al arrancar. Con tan poco, una pérdida chica lo deja sin poder operar.
+- **Recomendado: 50 USDT.** Soporta el freno de pérdida del 10 % sin acercarse al mínimo.
+- **Mejor aprovechado: 100 a 250 USDT.**
+
+### Cómo se eligió la estrategia
+
+- Se probaron seis tipos de orden (comprar y vender ETH, BTC y USDC). Sólo comprar ETH dio
+  ganancia neta sin depender de que suba una moneda.
+- El margen de 1,2 % es el mejor de los últimos 90 días. En los 180 anteriores, con 100 USDT, dio
+  +5,4 / +9,5 / +29,0 por mes. Entre 0,8 % y 2,5 % los tres escenarios también ganaron.
+- Competir en velocidad con otros bots (arbitraje triangular clásico) dio cero o pérdida.
+
+## Riesgos
+
+- **Devaluación.** Casi todo el capital trabajando está en pesos. En los 270 días el dólar subió
+  19 % y eso ya está descontado. Un salto de golpe **no lo frena ningún límite**: si el dólar sube
+  30 % en un día, el bot pierde cerca de un 23 %.
+- **Competencia.** Si otros bots reaccionan a sus órdenes, habrá menos ciclos. No se puede medir con
+  datos históricos.
+- **Corte de luz o de internet.** La orden abierta queda en Binance hasta que el bot vuelva. Si se
+  ejecuta mientras tanto, tendrá ETH sin cubrir. Al arrancar, el bot lo detecta y lo vende.
+- **Binance.** Los fondos están en la plataforma y sus reglas o comisiones pueden cambiar.
+- **Impuestos.** No están incluidos.
+
+## Protecciones
+
+- Cada orden real lleva un identificador propio. Si se corta la conexión, el bot pregunta por ella
+  en lugar de mandarla de nuevo.
+- Lleva su propia cuenta, separada del resto de su dinero en Binance, y la guarda en disco.
+- Frenos: 3 % de pérdida diaria, 10 % total, salto brusco de precios y noticias fuertes contra el peso.
+- Las claves no se escriben en los registros. `.env` no se sube a git, pero **no está cifrado**.
+
+## Configuración
+
+Todo está en `.env`, explicado en [.env.example](.env.example).
+
+## Estructura
+
+```
+main.py                    línea de comandos
+run_bot.sh                 lo mantiene encendido
+src/arbitrage/pricing.py   estrategia: precio, tamaño y cobertura
+src/arbitrage/engine.py    ciclo del bot
+src/arbitrage/risk.py      frenos
+src/arbitrage/backtester.py, historical.py   simulación con datos reales
+src/api/market.py          precios y reglas de Binance
+src/api/live.py, paper.py  órdenes reales y simuladas
+src/news/, src/tui/, src/utils/
+tests/                     incluye un Binance falso a nivel HTTP
 ```
 
-### 4. Configurar variables de entorno
-
-```bash
-cp .env.example .env
-```
-
-Editar `.env` con tus credenciales:
-
-```env
-# Binance (requerido)
-BINANCE_API_KEY=tu_api_key
-BINANCE_API_SECRET=tu_api_secret
-BINANCE_TESTNET=true
-
-# Exchange Argentino (opcional)
-ARGENTINE_EXCHANGE=buenbit
-ARGENTINE_API_KEY=tu_api_key
-ARGENTINE_API_SECRET=tu_api_secret
-
-# Exchanges Adicionales (opcional - añade más oportunidades)
-BYBIT_API_KEY=tu_api_key
-BYBIT_API_SECRET=tu_api_secret
-
-OKX_API_KEY=tu_api_key
-OKX_API_SECRET=tu_api_secret
-
-# Telegram
-TELEGRAM_BOT_TOKEN=tu_token
-TELEGRAM_CHAT_ID=tu_chat_id
-
-# Cifrado
-ENCRYPTION_PASSWORD=tu_contraseña_maestra
-```
-
-### 5. Ejecutar el bot
-
-```bash
-python main.py
-```
-
-O con auto-reinicio:
-
-```bash
-./run_bot.sh
-```
-
-## 📖 Comandos
-
-| Comando | Descripción |
-|---------|-------------|
-| `python main.py` | Iniciar el bot en modo normal |
-| `python main.py --test` | Modo prueba (sin operaciones reales) |
-| `python main.py --backtest` | Ejecutar backtesting (30 días) |
-| `python main.py --backtest --backtest-days=60` | Backtest de 60 días |
-| `python main.py --config=.env.prod` | Usar archivo de configuración alternativo |
-
-## 🏗️ Estructura del Proyecto
-
-```
-Prueba/
-├── main.py                 # Punto de entrada principal
-├── requirements.txt        # Dependencias
-├── .env.example           # Ejemplo de configuración
-├── .env                   # Configuración real (no commitear)
-├── .gitignore            # Archivos ignorados por git
-├── src/
-│   ├── api/
-│   │   └── exchanges.py   # Conexión con Binance y exchanges AR
-│   ├── arbitrage/
-│   │   ├── engine.py      # Motor de arbitraje
-│   │   └── backtester.py  # Sistema de backtesting
-│   ├── news/
-│   │   └── analyzer.py    # Análisis de noticias
-│   ├── ml/
-│   │   └── trader.py      # Modelo de ML
-│   ├── tui/
-│   │   └── dashboard.py   # Dashboard en consola
-│   └── utils/
-│       ├── crypto_config.py  # Cifrado y configuración
-│       ├── logger.py         # Sistema de logs
-│       └── telegram.py       # Notificaciones
-├── data/
-│   ├── logs/            # Logs del bot
-│   ├── models/          # Modelos de ML guardados
-│   └── cache/           # Caché de datos históricos
-└── tests/               # Tests (futuros)
-```
-
-## 📊 Dashboard TUI
-
-El dashboard muestra en tiempo real:
-
-- **Estado del bot**: Running/Stopped
-- **Balances**: USDT y ARS en cada exchange
-- **Posiciones activas**: Operaciones en curso
-- **Estadísticas**: Total trades, win rate, profit
-- **Análisis de mercado**: Sentimiento e impacto de noticias
-- **Machine Learning**: Estado del modelo y predicciones
-- **Noticias recientes**: Últimas noticias con sentimiento
-
-## 📰 Fuentes de Noticias
-
-El bot monitorea automáticamente:
-
-- **Infobae** (RSS economía)
-- **Clarín** (RSS economía)
-- **Página/12** (RSS economía)
-
-Analiza palabras clave para determinar:
-- Sentimiento (positivo/negativo para ARS)
-- Impacto esperado en USDT/ARS
-- Eventos de alto impacto (elecciones, BCRA, FMI, etc.)
-
-## 🤖 Machine Learning
-
-El modelo:
-- Usa **Random Forest Classifier** de scikit-learn
-- Aprende de cada operación realizada
-- Considera: spread, volumen, volatilidad, sentimiento de noticias
-- Se reentrena automáticamente cada 24 horas (o con 50+ trades nuevos)
-- Predice si una oportunidad será rentable
-
-## 🔒 Seguridad
-
-- **Cifrado**: Credenciales cifradas con contraseña maestra
-- **.env en gitignore**: Las credenciales nunca se commitean
-- **Sal única**: Cada instalación genera una sal única para cifrado
-- **API restrictions**: Configura restricciones de IP en Binance
-
-## ⚙️ Configuración Avanzada
-
-### Parámetros de Trading
-
-| Parámetro | Default | Descripción |
-|-----------|---------|-------------|
-| `INITIAL_CAPITAL_USDT` | 7 | Capital inicial |
-| `MAX_POSITIONS` | 1 | Operaciones simultáneas máximas |
-| `STOP_LOSS_PERCENT` | 5 | Stop-loss porcentual |
-| `MIN_PROFIT_PERCENT` | 0.5 | Ganancia mínima para operar |
-| `COOLDOWN_SECONDS` | 30 | Espera entre operaciones |
-
-### Parámetros de Noticias
-
-| Parámetro | Default | Descripción |
-|-----------|---------|-------------|
-| `NEWS_CHECK_INTERVAL_SECONDS` | 300 | Frecuencia de chequeo |
-| `NEWS_SOURCES` | infobae,clarin,pagina12 | Fuentes a monitorear |
-
-### Parámetros de ML
-
-| Parámetro | Default | Descripción |
-|-----------|---------|-------------|
-| `ML_MODEL_PATH` | data/models/arbitrage_model.pkl | Ruta del modelo |
-| `RETRAIN_INTERVAL_HOURS` | 24 | Horas entre reentrenamientos |
-
-## 📝 Logs
-
-Los logs se guardan en `data/logs/arbitrage_bot.log` con formato JSON para fácil análisis.
-
-Niveles de log:
-- `DEBUG`: Información detallada de operaciones
-- `INFO`: Operaciones abiertas/cerradas, oportunidades
-- `WARNING`: Advertencias (noticias de alto impacto)
-- `ERROR`: Errores que requieren atención
-
-## 🆘 Solución de Problemas
-
-### Error: "No hay suficientes fondos"
-- Verifica que tienes USDT/ARS en ambos exchanges
-- El mínimo de Binance es ~5-10 USDT por orden
-
-### Error: "API key inválida"
-- Verifica las credenciales en `.env`
-- Asegúrate de tener permisos de trading habilitados
-- Si usas testnet, las keys son diferentes
-
-### Error: "TA-Lib no encontrado"
-- Instala la librería del sistema (ver Instalación)
-- O usa `pip install TA-Lib-binary` (Windows)
-
-### El bot no detecta oportunidades
-- El spread puede ser menor que `MIN_PROFIT_PERCENT`
-- Verifica que los exchanges estén conectados
-- Revisa los logs para más detalles
-
-## 📈 Estrategia de Arbitraje
-
-El bot busca diferencias de precio entre **todos los exchanges configurados**:
-
-### Exchanges Soportados
-
-**Internacionales:**
-| Exchange | Mínimo Orden | Testnet |
-|----------|--------------|---------|
-| Binance | 5 USDT | ✅ |
-| Bybit | 1 USDT | ✅ |
-| OKX | 5 USDT | ❌ |
-| KuCoin | 2 USDT | ❌ |
-| Gate.io | 1 USDT | ❌ |
-| Huobi (HTX) | 5 USDT | ❌ |
-| Bitget | 2 USDT | ❌ |
-| MEXC | 5 USDT | ❌ |
-| Crypto.com | 10 USDT | ❌ |
-
-**Argentinos:**
-| Exchange | Mínimo Orden |
-|----------|--------------|
-| Buenbit | 1000 ARS |
-| Ripio | 500 ARS |
-| SatoshiTango | 1000 ARS |
-| Lemon Cash | 500 ARS |
-| Belo | 1000 ARS |
-
-**Flujo típico:**
-1. El bot compara precios entre TODOS los exchanges configurados
-2. Detecta spread > mínimo configurado (ej: Binance → Bybit)
-3. Compra USDT barato en Exchange A
-4. Vende USDT caro en Exchange B
-5. Registra ganancia (menos comisiones)
-
-**Consideraciones:**
-- Comisiones: ~0.1% por operación en cada exchange
-- Spread mínimo recomendado: 0.5%+
-- El arbitraje requiere fondos en AMBOS exchanges
-- Más exchanges = más oportunidades de arbitraje
-
-## 🎯 Próximos Pasos (Con 7 USDT)
-
-1. **Usa testnet primero**: Configura `BINANCE_TESTNET=true`
-2. **Deposita más fondos**: Mínimo recomendado 50-100 USDT
-3. **Monitorea sin operar**: Ejecuta en modo observación
-4. **Analiza backtest**: `python main.py --backtest`
-5. **Ajusta parámetros**: Basado en resultados
-
-## 📞 Soporte
-
-Para issues o preguntas, revisar los logs en `data/logs/`.
-
-## ⚖️ Licencia
-
-Este proyecto es de código abierto para fines educativos.
-
----
-
-**⚠️ ÚLTIMA ADVERTENCIA**: El arbitraje conlleva riesgos. Nunca inviertas más de lo que puedes permitirte perder. Este bot no garantiza ganancias.
+Pruebas: `pip install -r requirements-dev.txt && pytest`
